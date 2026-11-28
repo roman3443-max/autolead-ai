@@ -15,6 +15,8 @@ export interface Lead {
   social_sources?: SocialSource[]
   requested_city?: string
   qualification_status?: 'qualified' | 'needs_review' | 'not_qualified'
+  brand_evidence?: { brand: string; quote: string }[]
+  llm_detail?: string
   llm_status?: 'ok' | 'unavailable' | 'disabled'
   industry_evidence?: string
   city_evidence?: string
