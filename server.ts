@@ -5,6 +5,7 @@ import { runPipeline, enrichCompanyData, generateKP, rescoreLead, loadSearchDefa
 import { db, initDb, closeDb, dbMode } from './src/db/index.ts'
 import { authMiddleware, loginHandler, loginIpRateLimit, loginCredentialRateLimit, requireAdmin, assertAuthConfig } from './src/auth.ts'
 import { createRateLimiter } from './src/lib/rateLimit.ts'
+import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -232,6 +233,7 @@ app.post('/api/leads/import', async (req, res) => {
     let imported = 0
     let importable = 0
     let duplicates = 0
+    let needsReview = 0
 
     for (const [index, raw] of rows.entries()) {
       const company_name = String(raw?.company_name || '').trim().slice(0, 200)
@@ -242,8 +244,10 @@ app.post('/api/leads/import', async (req, res) => {
       const domain = normalizeLeadDomain(raw?.domain || raw?.website)
       const city = String(raw?.city || '').trim().slice(0, 100)
       const industry = String(raw?.industry || '').trim().slice(0, 120)
+      const phone = String(raw?.phone || '').trim().slice(0, 80)
       const rawEmails = Array.isArray(raw?.lpr_emails) ? raw.lpr_emails : String(raw?.email || '').split(/[;,|]/)
-      const lpr_emails = [...new Set(rawEmails.map((email: any) => String(email).trim().toLowerCase()).filter((email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))].slice(0, 10)
+      const rawEmailValues = rawEmails.map((email: any) => String(email).trim().toLowerCase()).filter(Boolean)
+      const lpr_emails = [...new Set(rawEmailValues.filter((email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))].slice(0, 10)
       const rawLpr = Array.isArray(raw?.lpr) ? raw.lpr : (raw?.lpr_name ? [{ name: raw.lpr_name, position: raw.lpr_position || '' }] : [])
       const lpr = rawLpr.slice(0, 5).map((person: any) => ({ name: String(person?.name || '').trim(), position: String(person?.position || '').trim(), evidence: '' })).filter((person: any) => person.name)
       const rawBrands = Array.isArray(raw?.brands) ? raw.brands : String(raw?.brands || '').split(/[;,|]/)
@@ -253,7 +257,7 @@ app.post('/api/leads/import', async (req, res) => {
       const hasCoordinates = supplied(raw?.lat) && supplied(raw?.lng) && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
       const lead: any = {
         company_name, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
-        phone: String(raw?.phone || '').trim().slice(0, 80),
+        phone,
         coordinates: hasCoordinates ? { lat, lng } : undefined,
         coordinate_source: hasCoordinates ? 'import' : undefined,
         lpr, lpr_emails, email_source: lpr_emails.length ? 'import' : 'none', brands,
@@ -262,6 +266,15 @@ app.post('/api/leads/import', async (req, res) => {
         status_history: [{ status: 'new', date: new Date().toLocaleString('ru-RU') }],
         source_type: 'import', source_name: sourceName, search_task_name: `Импорт: ${sourceName}`,
       }
+      const qualityWarnings: string[] = []
+      if (!city) qualityWarnings.push('не указан город')
+      if (!industry) qualityWarnings.push('не указан вид деятельности')
+      if (!domain) qualityWarnings.push('не указан сайт')
+      if (!phone && !lpr_emails.length) qualityWarnings.push('нет телефона и email')
+      if (rawEmailValues.length > lpr_emails.length) qualityWarnings.push('есть email в неверном формате')
+      if (!lpr.length) qualityWarnings.push('не указано контактное лицо')
+      if (!brands.length) qualityWarnings.push('не указаны бренды')
+      if (!hasCoordinates) qualityWarnings.push(String(raw?.lat ?? '').trim() || String(raw?.lng ?? '').trim() ? 'координаты некорректны' : 'нет координат для карты')
       const keys = getLeadDedupeKeys(lead)
       if (keys.some(key => knownKeys.has(key))) {
         duplicates++
@@ -271,7 +284,8 @@ app.post('/api/leads/import', async (req, res) => {
       }
       const scored = rescoreLead(lead, scoring, catalog)
       importable++
-      if (newPreview.length < 20) newPreview.push({ row: index + 1, company_name, domain, city, industry, lead_score: scored.lead_score, lead_tier: scored.lead_tier })
+      if (qualityWarnings.length) needsReview++
+      if (newPreview.length < 20) newPreview.push({ row: index + 1, company_name, domain, city, industry, lead_score: scored.lead_score, lead_tier: scored.lead_tier, qualityWarnings })
       if (!dryRun) {
         const id = `lead_import_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`
         const importedLead = { ...scored, id }
@@ -281,7 +295,7 @@ app.post('/api/leads/import', async (req, res) => {
       }
       keys.forEach(key => knownKeys.add(key))
     }
-    res.json({ dryRun, total: rows.length, importable, imported, duplicates, invalid: invalidRows.length, newPreview, duplicatePreview, invalidRows })
+    res.json({ dryRun, total: rows.length, importable, imported, duplicates, invalid: invalidRows.length, needsReview, newPreview, duplicatePreview, invalidRows })
   } catch (error) {
     console.error('❌ Ошибка импорта лидов:', error)
     res.status(500).json({ error: 'Не удалось обработать файл импорта' })
@@ -305,20 +319,31 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   }
   const note = String(body.note || '').trim()
   if (note.length > 2000) return res.status(400).json({ error: 'Заметка не должна превышать 2000 символов' })
-  if (body.next_contact_at === undefined && !note) return res.status(400).json({ error: 'Укажите дату контакта или добавьте заметку' })
+  const allowedOutcomes = ['reached', 'no_answer', 'requested_quote', 'proposal_sent', 'not_interested', 'wrong_contact']
+  const outcome = String(body.outcome || '')
+  if (outcome && !allowedOutcomes.includes(outcome)) return res.status(400).json({ error: 'Неизвестный результат контакта' })
+  if (outcome === 'proposal_sent' && !lead.pdf_file) return res.status(409).json({ error: 'Сначала сформируйте КП, затем отметьте его отправку' })
+  if (body.next_contact_at === undefined && !note && !outcome) return res.status(400).json({ error: 'Укажите результат контакта, дату или заметку' })
 
   const activities = Array.isArray(lead.activities) ? [...lead.activities] : []
-  if (note || scheduleChanged) {
+  if (note || scheduleChanged || outcome) {
     activities.unshift({
       id: `activity_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       created_at: new Date().toISOString(),
-      note: note || (nextContactAt ? 'Назначен следующий контакт' : 'Дата следующего контакта снята'),
+      note: note || (outcome ? 'Результат контакта зафиксирован' : nextContactAt ? 'Назначен следующий контакт' : 'Дата следующего контакта снята'),
+      outcome: outcome || undefined,
       next_contact_at: nextContactAt,
     })
   }
+  const status = outcome === 'proposal_sent' ? 'contacted' : lead.status
+  const status_history = status !== lead.status
+    ? [...(Array.isArray(lead.status_history) ? lead.status_history : []), { status, date: new Date().toLocaleString('ru-RU') }]
+    : lead.status_history
   const updated = await db.leads.update(lead.id, {
     next_contact_at: nextContactAt,
     activities: activities.slice(0, 100),
+    status,
+    status_history,
   })
   res.json(updated)
 })
@@ -333,6 +358,9 @@ app.put('/api/leads/:id', async (req, res) => {
   if (body.lpr_emails !== undefined && Array.isArray(body.lpr_emails)) {
     body.email_source = JSON.stringify(body.lpr_emails) === JSON.stringify(original.lpr_emails)
       ? original.email_source : body.lpr_emails.length ? 'manual' : 'none'
+  }
+  if (body.status === 'contacted') {
+    if (original.status !== 'contacted') return res.status(409).json({ error: 'Зафиксируйте фактическую отправку КП в блоке «Результат контакта»' })
   }
   if (body.company_name !== undefined) {
     body.company_name = String(body.company_name || '').trim()
@@ -551,7 +579,26 @@ app.post('/api/leads/:id/generate-kp', async (req, res) => {
     const supplier = (await db.settings.get('supplier_config')) || {}
     const catalog = getSupplierCatalog(supplier)
     const matched_skus = matchCatalogItems(Array.isArray(lead.brands) ? lead.brands : [], catalog)
-    const proposalLead = { ...lead, matched_skus, matched_brands: [...new Set(matched_skus.map(item => item.brand))] }
+    const requestedItems = req.body?.items
+    if (requestedItems !== undefined && (!Array.isArray(requestedItems) || requestedItems.length > 10)) {
+      return res.status(400).json({ error: 'Выберите не более 10 позиций для одного КП' })
+    }
+    const proposal_items: any[] = requestedItems === undefined
+      ? matched_skus.map(item => ({ ...item, quantity: 1 }))
+      : requestedItems.map((requested: any) => {
+          const product = matched_skus.find(item => requested?.sku
+            ? item.sku === String(requested.sku)
+            : item.brand === String(requested?.brand || '') && item.name === String(requested?.name || ''))
+          const quantity = Number(requested?.quantity)
+          if (!product || !Number.isInteger(quantity) || quantity < 1 || quantity > 9999 || (Number(product.stock) > 0 && quantity > Number(product.stock))) return null
+          return { ...product, quantity }
+        })
+    if (proposal_items.some((item: any) => !item)) return res.status(400).json({ error: 'Проверьте выбранные позиции, количество и остатки в каталоге. Обновите карточку и повторите.' })
+    if (proposal_items.length === 0) {
+      return res.status(409).json({ error: 'Нельзя сформировать коммерческое КП без товарных позиций с ценой. Загрузите предложение поставщика по брендам, сохраните карточку и пересчитайте скоринг лидов.' })
+    }
+    const proposal_total = proposal_items.reduce((sum: number, item: any) => sum + Number(item.price || 0) * item.quantity, 0)
+    const proposalLead = { ...lead, proposal_items, matched_skus, matched_brands: [...new Set(proposal_items.map((item: any) => item.brand))] }
     const filename = await generateKP(proposalLead, { ...supplier, name: supplier.name || catalog.supplier_name, payment_terms: supplier.payment_terms || catalog.payment_terms, delivery: supplier.delivery || catalog.delivery }, {
       onKP: async (name, content) => {
         await db.kp.put(name, lead.id, content)
@@ -566,7 +613,7 @@ app.post('/api/leads/:id/generate-kp', async (req, res) => {
       ? [...(Array.isArray(lead.status_history) ? lead.status_history : []), { status, date: new Date().toLocaleString('ru-RU') }]
       : lead.status_history
     const updated = await db.leads.update(lead.id, {
-      pdf_file: filename, matched_skus, matched_brands: proposalLead.matched_brands,
+      pdf_file: filename, matched_skus, proposal_items, proposal_total, proposal_created_at: new Date().toISOString(), matched_brands: proposalLead.matched_brands,
       status, status_history
     })
     if (!updated) return res.status(404).json({ error: 'Лид не найден' })
@@ -861,8 +908,11 @@ app.put('/api/supplier-config', requireAdmin, async (req, res) => {
 
 app.get('/api/scoring-config', async (req, res) => {
   const cfg = (await db.settings.get('scoring_config')) || {}
+  const weights = { lpr: 25, emails: 15, brands: 35, businessSize: 15, wholesale: 10, ...(cfg?.weights || {}) }
+  weights.brands = Math.min(100, Number(weights.brands || 0) + Number((cfg?.weights || {}).content || 0))
+  ;(weights as any).content = 0
   res.json({
-    weights: cfg?.weights || { lpr: 25, emails: 15, brands: 20, businessSize: 15, wholesale: 10, content: 15 },
+    weights,
     tiers: cfg?.tiers || { a: 75, b: 50 },
     retailPenalty: typeof cfg?.retailPenalty === 'number' ? cfg.retailPenalty : 15,
     searchDefaults: loadSearchDefaults()
@@ -953,6 +1003,7 @@ async function launchPipelineJob(params: {
   city: string; industry: string; limit: number
   options?: any
   source?: { search_task_id?: string; search_task_name?: string }
+  onStart?: (jobId: string) => Promise<void> | void
   onComplete?: (result: { status: string; found: number; added: number; error?: string }) => void
 }): Promise<{ jobId: string } | null> {
   const { city, industry, limit, options, source, onComplete } = params
@@ -986,6 +1037,17 @@ async function launchPipelineJob(params: {
     delete pipelineJobs[jobId]
     await db.jobs.releasePipelineLock(jobId).catch(() => {})
     console.error('❌ Не удалось сохранить задачу пайплайна:', error)
+    return null
+  }
+
+  try {
+    await params.onStart?.(jobId)
+  } catch (error) {
+    const message = 'Не удалось обновить статус задачи поиска перед запуском'
+    await updateJob(jobId, { status: 'error', error: message })
+    delete pipelineJobs[jobId]
+    await db.jobs.releasePipelineLock(jobId).catch(() => {})
+    console.error('❌ Не удалось подготовить задачу поиска:', error)
     return null
   }
   console.log(`📥 Запуск поиска: city=${city}, industry=${industry}, limit=${safeLimit} (job ${jobId})`)
@@ -1093,6 +1155,21 @@ async function respondWithActiveJob(res: any) {
   return res.json({ jobId: active.id, alreadyRunning: true })
 }
 
+async function recoverOrphanedRunningSearchTasks(): Promise<number> {
+  const activeJob = await db.jobs.getActive()
+  const tasks = await db.tasks.list()
+  const orphaned = orphanedRunningSearchTasks(tasks, activeJob)
+  for (const task of orphaned) {
+    await db.tasks.update(task.id, {
+      status: 'error',
+      last_run: new Date().toISOString(),
+      last_error: 'Поиск прерван: активный процесс не найден. Запустите задачу повторно.',
+      active_job_id: undefined,
+    })
+  }
+  return orphaned.length
+}
+
 app.post('/api/run-pipeline', runCooldown, async (req, res) => {
   const { city = 'Екатеринбург', industry = 'автозапчасти', limit = 5 } = req.body || {}
   const launched = await launchPipelineJob({ city, industry, limit })
@@ -1194,20 +1271,28 @@ app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
       useGeocode: task.use_geocode !== false
     },
     source: { search_task_id: task.id, search_task_name: task.name },
+    onStart: async (jobId) => {
+      const updated = await db.tasks.update(task.id, {
+        status: 'running',
+        started_at: new Date().toISOString(),
+        active_job_id: jobId,
+        last_error: undefined,
+      })
+      if (!updated) throw new Error('Задача поиска не найдена')
+    },
     onComplete: async (result) => {
       await db.tasks.update(task.id, {
         status: result.status === 'done' ? 'done' : 'error',
         last_run: new Date().toISOString(),
         leads_found: result.found,
         leads_added: result.added,
-        last_error: result.error
+        last_error: result.error,
+        active_job_id: undefined,
       }).catch(() => {})
     }
   })
 
   if (!launched) return respondWithActiveJob(res)
-
-  await db.tasks.update(task.id, { status: 'running', last_error: undefined })
   res.json({ jobId: launched.jobId })
 })
 
@@ -1226,12 +1311,16 @@ async function main() {
   if (orphanedRechecks) console.log(`⚠️ Перепроверок прервано перезапуском: ${orphanedRechecks}`)
   const stale = await db.jobs.markStaleRunningAsError()
   if (stale) console.log(`⚠️ Прервано рестартом: ${stale} задач пайплайна`)
+  const orphanedTasks = await recoverOrphanedRunningSearchTasks()
+  if (orphanedTasks) console.log(`⚠️ Снято зависших статусов поиска: ${orphanedTasks}`)
 
   const staleJobSweep = setInterval(async () => {
     try {
       if (dbMode() === 'pg') await db.jobs.markOrphanedRechecksAsError()
       const recovered = await db.jobs.markStaleRunningAsError()
       if (recovered) console.log(`⚠️ Помечено прерванными после истечения lease: ${recovered} задач`)
+      const orphaned = await recoverOrphanedRunningSearchTasks()
+      if (orphaned) console.log(`⚠️ Снято зависших статусов поиска: ${orphaned}`)
     } catch (error) {
       console.error('⚠️ Не удалось проверить зависшие задачи:', error)
     }
