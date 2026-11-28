@@ -104,9 +104,13 @@ function pointInRing(lng: number, lat: number, ring: [number, number][]): boolea
   return inside
 }
 
+function eligibleForSector(lead: any): boolean {
+  return lead.assignment_source === 'manual' || !lead.qualification_status || lead.qualification_status === 'qualified'
+}
+
 async function assignLeadToKnownSector(lead: any): Promise<void> {
   if (lead?.assignment_source === 'manual') return
-  if (!hasValidCoordinates(lead?.coordinates)) {
+  if (!eligibleForSector(lead) || !hasValidCoordinates(lead?.coordinates)) {
     if (lead?.sector_id) await db.leads.update(lead.id, { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined }, lead.revision)
     return
   }
@@ -684,7 +688,7 @@ app.post('/api/sectors', async (req, res) => {
   const leads = await db.leads.list()
   let assigned = 0
   for (const lead of leads) {
-    if (hasValidCoordinates(lead.coordinates) && pointInRing(Number(lead.coordinates.lng), Number(lead.coordinates.lat), ring)) {
+    if (eligibleForSector(lead) && hasValidCoordinates(lead.coordinates) && pointInRing(Number(lead.coordinates.lng), Number(lead.coordinates.lat), ring)) {
       await db.leads.update(lead.id, {
         sector_id: newSector.id,
         assigned_manager_id: lead.assignment_source === 'manual' ? lead.assigned_manager_id : (newSector.manager_id || undefined),
@@ -738,7 +742,7 @@ app.put('/api/sectors/:id', async (req, res) => {
   const leads = await db.leads.list()
   let assigned = 0
   for (const lead of leads) {
-    if (!hasValidCoordinates(lead.coordinates)) {
+    if (!eligibleForSector(lead) || !hasValidCoordinates(lead.coordinates)) {
       if (lead.sector_id === updated.id) {
         await db.leads.update(lead.id, lead.assignment_source === 'manual'
           ? { sector_id: undefined, assigned_manager_id: lead.assigned_manager_id, assignment_source: 'manual' }

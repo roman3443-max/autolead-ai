@@ -762,7 +762,7 @@ export default function App() {
   // ---------- фильтр ----------
   const filteredLeads = useMemo(() => leads.filter(l => {
     if (searchTaskFilter && l.search_task_id !== searchTaskFilter.id) return false
-    if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (statusFilter === 'needs_review' ? l.qualification_status !== 'needs_review' : statusFilter !== 'all' && l.status !== statusFilter) return false
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase()
     return (
@@ -992,7 +992,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className={`text-xs mb-2 ${selectedLead.llm_status === 'ok' ? 'text-emerald-300' : selectedLead.llm_status === 'unavailable' ? 'text-rose-300' : 'text-amber-300'}`}>
-                  LLM: {selectedLead.llm_status === 'ok' ? 'ответ получен' : selectedLead.llm_status === 'disabled' ? 'отключена для задачи' : selectedLead.llm_status === 'unavailable' ? 'недоступна; автоматическая квалификация не подтверждена' : 'для старой записи статус не сохранён'}
+                  LLM: {selectedLead.llm_status === 'ok' ? 'ответ получен' : selectedLead.llm_status === 'disabled' ? 'отключена для задачи' : selectedLead.llm_status === 'unavailable' ? 'недоступна; автоматическая квалификация не подтверждена' : 'для старой записи статус не сохранён'} {selectedLead.llm_detail}
                 </div>
                 {selectedLead.industry_evidence && <div className="text-xs text-slate-300">Отрасль: «{selectedLead.industry_evidence}»</div>}
                 {selectedLead.city_evidence && <div className="text-xs text-slate-300 mt-1">Город: «{selectedLead.city_evidence}»</div>}
@@ -1095,6 +1095,7 @@ export default function App() {
                 ))}
                 {selectedLead.source_type === 'search' && !selectedLead.matched_brands?.length && <span className="text-xs text-slate-500">Подтверждённых совпадений нет.</span>}
               </div>
+              {selectedLead.brand_evidence?.map(item => <p key={item.brand} className="text-xs text-slate-400">{item.brand} · «{item.quote}»</p>)}
               {selectedLead.source_type !== 'search' && <>
                 <div className="label mt-3">Совпадение с предложением поставщика</div>
                 <div className="text-[13px] text-slate-300">

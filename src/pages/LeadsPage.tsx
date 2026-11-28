@@ -275,6 +275,7 @@ export default function LeadsPage(p: Props) {
             </select>
             <select value={p.statusFilter} onChange={e => p.setStatusFilter(e.target.value)} className="input !w-auto !py-2 text-[13px]">
               <option value="all">Все статусы</option>
+              <option value="needs_review">Требует проверки</option>
               {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
             </select>
             <div className="text-[13px] text-slate-500 ml-auto">

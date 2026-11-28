@@ -164,6 +164,8 @@ interface LeadData {
   source_snippet?: string
   social_sources?: { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[]
   qualification_status?: 'qualified' | 'needs_review' | 'not_qualified'
+  brand_evidence?: { brand: string; quote: string }[]
+  llm_detail?: string
   llm_status?: 'ok' | 'unavailable' | 'disabled'
   industry_evidence?: string
   city_evidence?: string
@@ -310,12 +312,12 @@ async function generateWithOpenRouter(prompt: string): Promise<string> {
   }
 }
 
-async function extractWithLLM(companyName: string, domain: string, city: string, industry: string, content: string, offeredItems: CatalogItem[]): Promise<AiExtraction | null> {
+async function extractWithLLM(companyName: string, domain: string, city: string, industry: string, content: string, offeredItems: CatalogItem[]): Promise<{ data: AiExtraction | null; detail: string }> {
   const hasGemini = Boolean(process.env.GEMINI_API_KEY)
   const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_MODEL)
   if (!hasGemini && !hasOpenRouter) {
     console.warn('  ⚠️ LLM не настроена: укажите GEMINI_API_KEY или OPENROUTER_API_KEY вместе с OPENROUTER_MODEL')
-    return null
+    return { data: null, detail: 'Провайдер LLM не настроен' }
   }
   const prompt = 'Оцени компанию как потенциального B2B-покупателя товаров поставщика. Целевой город: "' + city + '". Целевая отрасль/запрос: "' + industry + '". Компания: "' + companyName + '" (' + domain + '). Верни только JSON:\n' +
     '{\n  "industry_match": "yes|no|unknown", "industry_evidence": "дословная цитата", "city_match": "yes|no|unknown", "city_evidence": "дословная цитата",\n' +
@@ -326,6 +328,7 @@ async function extractWithLLM(companyName: string, domain: string, city: string,
     '  "reason": "одно предложение: почему этому лиду стоит продавать"\n}\n' +
     'Правила:\n' +
     '- industry_match=yes только если сайт прямо подтверждает нужную деятельность; no только при явном противоречии; иначе unknown.\n' +
+    '- Для поиска стоматологий приводи цитату об оказании услуг пациентам (лечение зубов, приём стоматолога). Продажа оборудования клиникам не подтверждает оказание услуг.\n' +
     '- city_match=yes только если цитата полного адреса нужного филиала сама содержит целевой город и он совпадает с целевым городом поиска. Упоминания города в меню, списке регионов или других филиалах не считаются. Если адрес филиала не подтверждает город — unknown; если он в другом городе — no.\n' +
     '- Каталог поставщика: ' + (offeredItems.slice(0, 25).map(item => `${item.brand} ${item.name} ${item.car}`.trim()).join('; ') || 'не задан') + '.\n' +
     '- buyer — организация, которая покупает/использует/перепродаёт именно эти товары или их категорию. Одного совпадения отрасли недостаточно. Клиника не является покупателем автозапчастей. supplier/competitor — продавец или производитель той же категории.\n' +
@@ -356,7 +359,7 @@ async function extractWithLLM(companyName: string, domain: string, city: string,
         } else {
           text = await generateWithOpenRouter(prompt)
         }
-        return parseAiExtraction(text, content, city, industry)
+        return { data: parseAiExtraction(text, content, city, industry), detail: provider }
       } catch (err: any) {
         lastError = err
         const msg = String(err?.message || err)
@@ -371,10 +374,15 @@ async function extractWithLLM(companyName: string, domain: string, city: string,
     }
   }
   console.warn('  ⚠️ LLM недоступна; профиль лида будет помечен как требующий проверки: ' + String(lastError?.message || lastError || 'нет настроенного провайдера').slice(0, 160))
-  return null
+  const message = String(lastError?.message || '')
+  const detail = /401|403|API.key/i.test(message) ? 'Ошибка авторизации провайдера'
+    : /429|quota/i.test(message) ? 'Исчерпан лимит запросов'
+    : /timeout|timed.out|abort/i.test(message) ? 'Истекло время ожидания ответа'
+    : /json/i.test(message) ? 'Ответ модели не удалось разобрать' : 'Ошибка запроса к провайдеру'
+  return { data: null, detail }
 }
 
-function parseAiExtraction(text: string, content: string, city: string, industry: string): AiExtraction {
+export function parseAiExtraction(text: string, content: string, city: string, industry: string): AiExtraction {
       const jsonMatch = text.match(/\{[\s\S]*\}/)
       if (!jsonMatch) throw new Error('AI вернул не JSON')
       const parsed = JSON.parse(jsonMatch[0])
@@ -394,7 +402,9 @@ function parseAiExtraction(text: string, content: string, city: string, industry
         const tokens = normalizeEvidence(target).split(' ').filter(token => token.length >= 4)
         return tokens.some(token => normalizedEvidence.includes(token.slice(0, Math.min(token.length, Math.max(3, token.length - 2)))))
       }
-      const industryEvidenceSupportsTarget = hasTargetTerm(industry_evidence, industry)
+      const clinicSearch = /стоматолог|зубн.*клиник/i.test(industry) && !/оборудован|материал|постав|дистриб|оптов|продаж|лаборатор/i.test(industry)
+      const patientCare = /лечени[еяю]\s+(?:зуб|кариес|пульпит)|при[её]м\s+(?:пациент|(?:врача[- ])?стоматолог)|(?:записаться|запись)\s+к\s+стоматолог/i.test(industry_evidence)
+      const industryEvidenceSupportsTarget = clinicSearch ? patientCare : hasTargetTerm(industry_evidence, industry)
       const cityEvidenceSupportsTarget = hasTargetTerm(city_evidence, city)
       const hasExactCityInAddress = (evidence: string, target: string) => {
         const words = normalizeEvidence(evidence).replace(/[^a-zа-яё0-9-]+/gi, ' ').split(/\s+/).filter(Boolean)
@@ -403,7 +413,7 @@ function parseAiExtraction(text: string, content: string, city: string, industry
           words.some(word => word === token || (token.length >= 8 && word.startsWith(token) && word.length <= token.length + 3))
         )
       }
-      const addressEvidenceSupportsTargetCity = hasExactCityInAddress(address_evidence, city)
+      const addressEvidenceSupportsTargetCity = Boolean(address && /\d/.test(address) && hasExactCityInAddress(address, city) && hasExactCityInAddress(address_evidence, city))
       const roleEvidenceIsDistinct = Boolean(customer_role_evidence && normalizeEvidence(customer_role_evidence) !== normalizeEvidence(industry_evidence))
       const lpr = Array.isArray(parsed.lpr) ? parsed.lpr.slice(0, 2).map((item: any) => ({
         name: String(item.name || '').trim(),
@@ -482,20 +492,28 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function extractBrands(content: string, offeredBrands: string[] = []): string[] {
-  const text = content.toLocaleLowerCase('ru-RU')
-  const commercialContext = /(бренд|производител|каталог|ассортимент|товар|продукц|запчаст|артикул|купить|цена|в наличии|постав)/i
-  const found = offeredBrands.filter(brand => {
-    const safe = escapeRegExp(brand.toLocaleLowerCase('ru-RU'))
-    const pattern = new RegExp(`(^|[^\\p{L}\\p{N}])${safe}(?=$|[^\\p{L}\\p{N}])`, 'giu')
-    for (const match of text.matchAll(pattern)) {
-      const at = match.index || 0
-      const context = text.slice(Math.max(0, at - 100), Math.min(text.length, at + brand.length + 100))
-      if (commercialContext.test(context)) return true
+export function extractBrands(content: string, offeredBrands: string[] = []) {
+  const lines = content.split(/[\r\n]+/)
+  const found: { brand: string; quote: string }[] = []
+  for (const brand of new Set(offeredBrands.map(value => value.trim()).filter(Boolean))) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(brand)}(?![\\p{L}\\p{N}])`, 'giu')
+    for (const line of lines) {
+      let quote = ''
+      for (const match of line.matchAll(pattern)) {
+        const index = match.index!
+        const before = line.slice(Math.max(0, index - 90), index)
+        const after = line.slice(index + brand.length, index + brand.length + 90)
+        if (/(?:бренд[аы]?|марк[аи]|производител[ья]|запчасти для|запчасти)\s*[:—-]?\s*[«"]?$/iu.test(before) ||
+            /^[»"]?\s*[-—:]\s*(?:бренд|производитель)/iu.test(after)) {
+          quote = before + match[0] + after
+          break
+        }
+      }
+      if (quote) { found.push({ brand, quote }); break }
     }
-    return false
-  })
-  return [...new Set(found)].slice(0, 6)
+    if (found.length === 6) break
+  }
+  return found
 }
 
 function extractAddress(content: string): string {
@@ -726,10 +744,11 @@ export async function enrichCompanyData(companies: any[], city: string, industry
       const content = scrapeResult.markdown
 
       // Ищем только публичные страницы компаний; ссылки соцсетей не используются как доказательство профиля или города.
-      const [ai, social_sources] = await Promise.all([
+      const [extraction, social_sources] = await Promise.all([
         useAI ? extractWithLLM(company.company_name, company.domain, city, industry, content, catalog.items) : Promise.resolve(null),
         findPublicSocialSources(company.company_name, city, industry)
       ])
+      const ai = extraction?.data
       const lpr = ai && ai.lpr.length > 0 ? ai.lpr : extractLPRRegex(content)
       const businessSize = ai && ai.industry_match === 'yes' && ai.city_match === 'yes' ? ai.business_size : 'unknown'
       const wholesale = ai && ai.industry_match === 'yes' && ai.city_match === 'yes' ? ai.wholesale : false
@@ -751,7 +770,8 @@ export async function enrichCompanyData(companies: any[], city: string, industry
       const lpr_emails = siteEmails
       const email_source = siteEmails.length > 0 ? 'website' : 'none'
 
-      const brands = catalogConflict ? [] : extractBrands(content, catalog.items.map(item => item.brand))
+      const brand_evidence = catalogConflict ? [] : extractBrands(content, catalog.items.map(item => item.brand))
+      const brands = brand_evidence.map(item => item.brand)
       const matched_brands = getMatchedBrands(brands, catalog)
       const address = ai?.address || extractAddress(content)
       const verifiedCity = ai?.city_match === 'yes' ? city : ''
@@ -794,6 +814,8 @@ export async function enrichCompanyData(companies: any[], city: string, industry
         social_sources,
         qualification_status: qualificationStatus,
         llm_status: useAI ? (ai ? 'ok' : 'unavailable') : 'disabled',
+        llm_detail: extraction?.detail || '',
+        brand_evidence,
         industry_evidence: ai?.industry_evidence || '',
         city_evidence: ai?.city_evidence || '',
         customer_role: ai?.customer_role || 'unknown',
