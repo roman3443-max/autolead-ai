@@ -1,5 +1,5 @@
 import { tavily } from '@tavily/core'
-import FirecrawlApp from '@mendable/firecrawl-js'
+import { FirecrawlAppV1 } from '@mendable/firecrawl-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import fs from 'fs'
 import path from 'path'
@@ -18,7 +18,7 @@ if (fs.existsSync(envPath)) {
 
 // Инициализация API (ключи берутся из .env / переменных окружения)
 const tvly = tavily({ apiKey: process.env.TAVILY_API_KEY || '' })
-const firecrawlApp = new FirecrawlApp({ apiKey: process.env.FIRECRAWL_API_KEY || '' })
+const firecrawlApp = new FirecrawlAppV1({ apiKey: process.env.FIRECRAWL_API_KEY || '' })
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '')
 
 const rootDir = process.cwd()
@@ -167,6 +167,22 @@ interface LeadData {
   company_name: string
   domain: string
   city: string
+  industry: string
+  source_provider?: 'Tavily' | 'Firecrawl'
+  source_url?: string
+  source_title?: string
+  source_snippet?: string
+  social_sources?: { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[]
+  qualification_status?: 'qualified' | 'needs_review' | 'not_qualified'
+  brand_evidence?: { brand: string; quote: string }[]
+  llm_detail?: string
+  llm_status?: 'ok' | 'unavailable' | 'disabled'
+  industry_evidence?: string
+  city_evidence?: string
+  requested_city?: string
+  customer_role?: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
+  customer_role_evidence?: string
+  address_evidence?: string
   address?: string
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim'
@@ -234,8 +250,17 @@ export async function getCoordinates(companyName: string, city: string, useGeoco
   if (cached?.source === 'nominatim') return cached
   if (!useGeocode) return undefined
 
-  const query = [address, companyName, city].filter(Boolean).join(', ')
-  const result = await nominatimGeocode(query)
+  // Сначала ищем по адресу организации в городе, и только затем — по названию.
+  // Совместная строка "адрес + компания" часто даёт плохие/пустые совпадения.
+  const queries = [
+    address ? [address, city, 'Россия'].filter(Boolean).join(', ') : '',
+    companyName ? [companyName, city, 'Россия'].filter(Boolean).join(', ') : ''
+  ].filter((query, index, all) => Boolean(query) && all.indexOf(query) === index)
+  let result: { lat: number; lng: number } | null = null
+  for (const query of queries) {
+    result = await nominatimGeocode(query)
+    if (result) break
+  }
   if (!result) return undefined
 
   const coordinates = { ...result, source: 'nominatim' as const }
@@ -261,35 +286,145 @@ function normalizeEvidence(value: string): string {
 
 interface AiExtraction {
   lpr: { name: string; position: string; evidence: string }[]
+  industry_match: 'yes' | 'no' | 'unknown'
+  industry_evidence: string
+  city_match: 'yes' | 'no' | 'unknown'
+  city_evidence: string
+  customer_role: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
+  customer_role_evidence: string
+  address: string
+  address_evidence: string
   business_size: 'small' | 'medium' | 'large' | 'unknown'
   wholesale: boolean
   reason: string
 }
 
-async function extractWithGemini(companyName: string, domain: string, content: string): Promise<AiExtraction | null> {
-  if (!process.env.GEMINI_API_KEY) return null
-  const model = genAI.getGenerativeModel(
-    { model: process.env.GEMINI_MODEL || 'gemini-3.8-flash' },
-    { timeout: 60000 }
-  )
-  const prompt = 'Проанализируй текст сайта компании "' + companyName + '" (' + domain + ') и ответь СТРОГО в формате JSON:\n' +
-    '{\n  "lpr": [{"name": "Фамилия Имя", "position": "должность", "evidence": "точная цитата с сайта, содержащая имя"}],\n' +
+async function generateWithOpenRouter(prompt: string): Promise<string> {
+  const apiKey = process.env.OPENROUTER_API_KEY
+  const model = process.env.OPENROUTER_MODEL
+  if (!apiKey || !model) throw new Error('Для резервного LLM задайте OPENROUTER_API_KEY и OPENROUTER_MODEL')
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30000)
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://autolead-ai', 'X-Title': 'AutoLead AI' },
+      body: JSON.stringify({ model, temperature: 0, messages: [{ role: 'user', content: prompt }] }),
+      signal: controller.signal
+    })
+    const body: any = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(`OpenRouter ${response.status}: ${body?.error?.message || response.statusText}`)
+    const text = body?.choices?.[0]?.message?.content
+    if (typeof text !== 'string' || !text.trim()) throw new Error('OpenRouter вернул пустой ответ')
+    return text.trim()
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function extractWithLLM(companyName: string, domain: string, city: string, industry: string, content: string, offeredItems: CatalogItem[]): Promise<{ data: AiExtraction | null; detail: string }> {
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY)
+  const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_MODEL)
+  if (!hasGemini && !hasOpenRouter) {
+    console.warn('  ⚠️ LLM не настроена: укажите GEMINI_API_KEY или OPENROUTER_API_KEY вместе с OPENROUTER_MODEL')
+    return { data: null, detail: 'Провайдер LLM не настроен' }
+  }
+  const prompt = 'Оцени компанию как потенциального B2B-покупателя товаров поставщика. Целевой город: "' + city + '". Целевая отрасль/запрос: "' + industry + '". Компания: "' + companyName + '" (' + domain + '). Верни только JSON:\n' +
+    '{\n  "industry_match": "yes|no|unknown", "industry_evidence": "дословная цитата", "city_match": "yes|no|unknown", "city_evidence": "дословная цитата",\n' +
+    '  "address": "полный адрес или пустая строка", "address_evidence": "дословная цитата с адресом",\n' +
+    '  "customer_role": "buyer|supplier|competitor|other|unknown", "customer_role_evidence": "дословная цитата",\n' +
+    '  "lpr": [{"name": "Фамилия Имя", "position": "должность", "evidence": "точная цитата с сайта, содержащая имя"}],\n' +
     '  "business_size": "small|medium|large|unknown",\n  "wholesale": true/false,\n' +
     '  "reason": "одно предложение: почему этому лиду стоит продавать"\n}\n' +
     'Правила:\n' +
+    '- industry_match=yes только если сайт прямо подтверждает нужную деятельность; no только при явном противоречии; иначе unknown.\n' +
+    '- Для поиска стоматологий приводи цитату об оказании услуг пациентам (лечение зубов, приём стоматолога). Продажа оборудования клиникам не подтверждает оказание услуг.\n' +
+    '- city_match=yes только если цитата полного адреса нужного филиала сама содержит целевой город и он совпадает с целевым городом поиска. Упоминания города в меню, списке регионов или других филиалах не считаются. Если адрес филиала не подтверждает город — unknown; если он в другом городе — no.\n' +
+    '- Каталог поставщика: ' + (offeredItems.slice(0, 25).map(item => `${item.brand} ${item.name} ${item.car}`.trim()).join('; ') || 'не задан') + '.\n' +
+    '- buyer — организация, которая покупает/использует/перепродаёт именно эти товары или их категорию. Одного совпадения отрасли недостаточно. Клиника не является покупателем автозапчастей. supplier/competitor — продавец или производитель той же категории.\n' +
+    '- customer_role_evidence должно отдельно подтверждать коммерческую роль и не повторять цитату об отрасли. Все evidence дословно должны встречаться в исходном тексте. Не придумывай доказательства; если роли нет — unknown.\n' +
     '- lpr: до 2 людей, чьи имя и должность прямо подтверждаются текстом. Приведи точную цитату из текста без пересказа. Если цитаты нет — не включай человека.\n' +
     '- business_size: large — сеть/филиалы/50+ сотрудников/крупный склад; medium — 10-50 сотрудников, несколько точек; small — один магазин/СТО; unknown — непонятно.\n' +
     '- wholesale: true только при явных признаках опта в тексте (оптовые цены, "опт и розница", дистрибьютор, B2B).\n' +
     'Текст сайта (первые 8000 символов):\n"""\n' + content.slice(0, 8000) + '\n"""'
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const result = await model.generateContent(prompt)
-      const text = result.response.text().trim()
+  let lastError: any = null
+  const requestedProvider = process.env.AI_PROVIDER?.toLowerCase()
+  const preferred = requestedProvider === 'openrouter' ? 'openrouter' : 'gemini'
+  const providers = preferred === 'gemini' ? ['gemini', 'openrouter'] : ['openrouter', 'gemini']
+  for (const provider of providers) {
+    if (provider === 'gemini' && !hasGemini) continue
+    if (provider === 'openrouter' && !hasOpenRouter) continue
+    const attempts = provider === 'gemini' ? 2 : 1
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        let text: string
+        if (provider === 'gemini') {
+          const model = genAI.getGenerativeModel(
+            { model: process.env.GEMINI_MODEL || 'gemini-3.8-flash' },
+            { timeout: 20000 }
+          )
+          const result = await model.generateContent(prompt)
+          text = result.response.text().trim()
+        } else {
+          text = await generateWithOpenRouter(prompt)
+        }
+        return { data: parseAiExtraction(text, content, city, industry), detail: provider }
+      } catch (err: any) {
+        lastError = err
+        const msg = String(err?.message || err)
+        const isRetryable = /429|500|502|503|504|aborted|timed?\s*out|timeout|fetch failed|error fetching|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN/i.test(msg)
+        if (provider === 'gemini' && isRetryable && attempt < attempts) {
+          console.log('  ⏳ Gemini временно недоступен, повтор 2/2...')
+          await new Promise(r => setTimeout(r, 1200))
+          continue
+        }
+        break
+      }
+    }
+  }
+  console.warn('  ⚠️ LLM недоступна; профиль лида будет помечен как требующий проверки: ' + String(lastError?.message || lastError || 'нет настроенного провайдера').slice(0, 160))
+  const message = String(lastError?.message || '')
+  const detail = /401|403|API.key/i.test(message) ? 'Ошибка авторизации провайдера'
+    : /429|quota/i.test(message) ? 'Исчерпан лимит запросов'
+    : /timeout|timed.out|abort/i.test(message) ? 'Истекло время ожидания ответа'
+    : /json/i.test(message) ? 'Ответ модели не удалось разобрать' : 'Ошибка запроса к провайдеру'
+  return { data: null, detail }
+}
+
+export function parseAiExtraction(text: string, content: string, city: string, industry: string): AiExtraction {
       const jsonMatch = text.match(/\{[\s\S]*\}/)
       if (!jsonMatch) throw new Error('AI вернул не JSON')
       const parsed = JSON.parse(jsonMatch[0])
       const source = normalizeEvidence(content)
+      const validateQuote = (value: unknown) => {
+        const quote = String(value || '').trim()
+        return quote && source.includes(normalizeEvidence(quote)) ? quote : ''
+      }
+      const industry_evidence = validateQuote(parsed.industry_evidence)
+      const city_evidence = validateQuote(parsed.city_evidence)
+      const customer_role_evidence = validateQuote(parsed.customer_role_evidence)
+      const address_evidence = validateQuote(parsed.address_evidence)
+      const addressValue = String(parsed.address || '').trim()
+      const address = addressValue && address_evidence && normalizeEvidence(address_evidence).includes(normalizeEvidence(addressValue)) ? addressValue.slice(0, 250) : ''
+      const hasTargetTerm = (evidence: string, target: string) => {
+        const normalizedEvidence = normalizeEvidence(evidence)
+        const tokens = normalizeEvidence(target).split(' ').filter(token => token.length >= 4)
+        return tokens.some(token => normalizedEvidence.includes(token.slice(0, Math.min(token.length, Math.max(3, token.length - 2)))))
+      }
+      const clinicSearch = /стоматолог|зубн.*клиник/i.test(industry) && !/оборудован|материал|постав|дистриб|оптов|продаж|лаборатор/i.test(industry)
+      const patientCare = /лечени[еяю]\s+(?:зуб|кариес|пульпит)|при[её]м\s+(?:пациент|(?:врача[- ])?стоматолог)|(?:записаться|запись)\s+к\s+стоматолог/i.test(industry_evidence)
+      const industryEvidenceSupportsTarget = clinicSearch ? patientCare : hasTargetTerm(industry_evidence, industry)
+      const cityEvidenceSupportsTarget = hasTargetTerm(city_evidence, city)
+      const hasExactCityInAddress = (evidence: string, target: string) => {
+        const words = normalizeEvidence(evidence).replace(/[^a-zа-яё0-9-]+/gi, ' ').split(/\s+/).filter(Boolean)
+        const targetWords = normalizeEvidence(target).replace(/[^a-zа-яё0-9-]+/gi, ' ').split(/\s+/).filter(word => word.length >= 3)
+        return targetWords.length > 0 && targetWords.every(token =>
+          words.some(word => word === token || (token.length >= 8 && word.startsWith(token) && word.length <= token.length + 3))
+        )
+      }
+      const addressEvidenceSupportsTargetCity = Boolean(address && /\d/.test(address) && hasExactCityInAddress(address, city) && hasExactCityInAddress(address_evidence, city))
+      const roleEvidenceIsDistinct = Boolean(customer_role_evidence && normalizeEvidence(customer_role_evidence) !== normalizeEvidence(industry_evidence))
       const lpr = Array.isArray(parsed.lpr) ? parsed.lpr.slice(0, 2).map((item: any) => ({
         name: String(item.name || '').trim(),
         position: String(item.position || 'Контактное лицо').trim(),
@@ -301,22 +436,22 @@ async function extractWithGemini(companyName: string, domain: string, content: s
       }) : []
       return {
         lpr,
+        industry_match: industry_evidence && parsed.industry_match === 'no' ? 'no' : industryEvidenceSupportsTarget && parsed.industry_match === 'yes' ? 'yes' : 'unknown',
+        industry_evidence,
+        city_match: city_evidence && parsed.city_match === 'no'
+          ? 'no'
+          : cityEvidenceSupportsTarget && addressEvidenceSupportsTargetCity && parsed.city_match === 'yes'
+            ? 'yes'
+            : 'unknown',
+        city_evidence,
+        customer_role: roleEvidenceIsDistinct && ['buyer', 'supplier', 'competitor', 'other'].includes(parsed.customer_role) ? parsed.customer_role : 'unknown',
+        customer_role_evidence: roleEvidenceIsDistinct ? customer_role_evidence : '',
+        address,
+        address_evidence: address ? address_evidence : '',
         business_size: ['small', 'medium', 'large'].includes(parsed.business_size) ? parsed.business_size : 'unknown',
         wholesale: Boolean(parsed.wholesale),
         reason: String(parsed.reason || '').slice(0, 300)
       }
-    } catch (err: any) {
-      const msg = String(err?.message || err)
-      const isRetryable = msg.includes('503') || msg.includes('429') || msg.includes('aborted')
-      if (!isRetryable || attempt === 3) {
-        console.log('  ⚠️ AI-извлечение не удалось (' + msg.slice(0, 80) + ')')
-        return null
-      }
-      console.log('  ⏳ AI занят, повтор ' + (attempt + 1) + '/3...')
-      await new Promise(r => setTimeout(r, 8000))
-    }
-  }
-  return null
 }
 
 // --- Регэксп-извлечение ЛПР только при наличии имени и должности в тексте ---
@@ -346,29 +481,49 @@ function extractLPRRegex(content: string): { name: string; position: string; evi
   return found
 }
 
-function extractBusinessSizeRegex(content: string): 'small' | 'medium' | 'large' | 'unknown' {
-  const text = content.toLowerCase()
-  if (/сеть|филиал|(\d+)\s*(магазин|точк)|склад\s*\d+\s*(м²|м2|кв)|сотрудник[а-я]*\s*[:\-]?\s*([5-9]\d|\d{3,})/.test(text)) return 'large'
-  if (/сотрудник[а-я]*\s*[:\-]?\s*(1\d|[2-4]\d)|оптово-розничн|2\s*магазин|более 10/.test(text)) return 'medium'
-  if (/сотрудник[а-я]*\s*[:\-]?\s*\d|магазин|сто|шиномонтаж/.test(text)) return 'small'
-  return 'unknown'
-}
-
-function hasWholesaleSignals(content: string): boolean {
-  const text = content.toLowerCase()
-  return /опт(овая|ом|а\b)|оптово-розничн|дистрибьютор|b2b|дилер(ская|ам)?|партн(ер|ёр)/.test(text)
-}
-
 function extractEmails(content: string): string[] {
   const emails = content.match(/[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []
   return [...new Set(emails)].filter(e => !e.match(/\.(png|jpg|jpeg|gif|webp|svg)$/i)).slice(0, 5)
 }
 
-function extractBrands(content: string, offeredBrands: string[] = []): string[] {
-  const known = ['Toyota', 'Nissan', 'Honda', 'Mazda', 'Mitsubishi', 'Bosch', 'Denso', 'TRW', 'ZF', 'Continental', 'LADA', 'ВАЗ', 'ГАЗ', 'УАЗ', 'КАМАЗ', 'Ford', 'Renault', 'Chevrolet']
-  const candidates = [...new Set([...known, ...offeredBrands.filter(Boolean)])]
-  const found = candidates.filter(b => content.toLowerCase().includes(b.toLowerCase()))
-  return found.length > 0 ? found.slice(0, 6) : ['Автозапчасти']
+function inferVertical(value: string): 'automotive' | 'dental' | 'food' | 'unknown' {
+  const text = normalizeEvidence(value)
+  if (/стоматолог|дентал|зубн|ортодонт|имплант/.test(text)) return 'dental'
+  if (/автозапчаст|автомобил|автосервис|автомагазин|сто\b|шиномонтаж|двигател|тормозн|сцеплен/.test(text)) return 'automotive'
+  if (/снек|продукт|бакале|кондитер|напит|продоволь|пищев/.test(text)) return 'food'
+  return 'unknown'
+}
+
+function catalogVertical(catalog: SupplierCatalog): 'automotive' | 'dental' | 'food' | 'unknown' {
+  return inferVertical((catalog.items || []).map(item => `${item.brand} ${item.name} ${item.car}`).join(' '))
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function extractBrands(content: string, offeredBrands: string[] = []) {
+  const lines = content.split(/[\r\n]+/)
+  const found: { brand: string; quote: string }[] = []
+  for (const brand of new Set(offeredBrands.map(value => value.trim()).filter(Boolean))) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(brand)}(?![\\p{L}\\p{N}])`, 'giu')
+    for (const line of lines) {
+      let quote = ''
+      for (const match of line.matchAll(pattern)) {
+        const index = match.index!
+        const before = line.slice(Math.max(0, index - 90), index)
+        const after = line.slice(index + brand.length, index + brand.length + 90)
+        if (/(?:бренд[аы]?|марк[аи]|производител[ья]|запчасти для|запчасти)\s*[:—-]?\s*[«"]?$/iu.test(before) ||
+            /^[»"]?\s*[-—:]\s*(?:бренд|производитель)/iu.test(after)) {
+          quote = before + match[0] + after
+          break
+        }
+      }
+      if (quote) { found.push({ brand, quote }); break }
+    }
+    if (found.length === 6) break
+  }
+  return found
 }
 
 function extractAddress(content: string): string {
@@ -433,12 +588,21 @@ export function rescoreLead(lead: any, overrides?: Partial<ScoringConfig> | null
 export async function searchCompanies(city: string, industry: string, limit: number = 10) {
   console.log(`🔍 Поиск компаний: ${city}, ${industry}`)
 
-  const query = `${industry} ${city} компания оптом официальный сайт`
+  // Не добавляем «оптом»: это уводит выдачу к конкурентам и поставщикам,
+  // хотя менеджер часто ищет именно потенциальных покупателей.
+  const query = `${industry} ${city} официальный сайт организации`
+  const shortQuery = `${industry} ${city} компании адрес`
   let lastError: any = null
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  // Tavily SDK по умолчанию ждёт до 60 секунд. Ограничиваем одну попытку,
+  // чтобы задача не зависала на минуту на каждом запросе.
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const response = await tvly.search(query, { searchDepth: 'basic', maxResults: limit })
+      const response = await tvly.search(attempt === 1 ? query : shortQuery, {
+        searchDepth: 'basic',
+        maxResults: limit,
+        timeout: 25
+      })
       const raw = response.results || []
       const filtered = raw.filter((result: any) => {
         try {
@@ -453,7 +617,11 @@ export async function searchCompanies(city: string, industry: string, limit: num
         company_name: result.title || 'Неизвестная компания',
         domain: new URL(result.url).hostname.replace(/^www\./, ''),
         url: result.url,
-        snippet: result.content
+        snippet: result.content || '',
+        source_provider: 'Tavily' as const,
+        source_url: result.url,
+        source_title: result.title || '',
+        source_snippet: result.content || ''
       }))
       console.log(`✅ Найдено ${companies.length} компаний`)
       return companies
@@ -461,19 +629,100 @@ export async function searchCompanies(city: string, industry: string, limit: num
       lastError = error
       const msg = String(error?.message || error)
       const is429 = msg.includes('429') || msg.toLowerCase().includes('rate limit')
-      console.error(`❌ Ошибка Tavily (попытка ${attempt}/3):`, msg.slice(0, 120))
-      if (!is429 || attempt === 3) {
-        // Прокидываем реальную причину — чтобы в UI была точная ошибка (ключ/квота), а не "не найдено"
-        throw new Error(`Tavily: ${msg.slice(0, 200)}`)
+      const isTransient = /\b(502|503|504)\b/i.test(msg) || /timed?\s*out|timeout|fetch failed|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|aborted/i.test(msg)
+      console.error(`❌ Ошибка Tavily (попытка ${attempt}/2):`, msg.slice(0, 120))
+      if (!is429 && !isTransient) {
+        break
       }
-      await new Promise(r => setTimeout(r, 4000 * attempt))
+      if (attempt < 2) await new Promise(r => setTimeout(r, is429 ? 2500 : 1000))
     }
   }
-  throw lastError || new Error('Tavily: неизвестная ошибка')
+
+  // Если Tavily недоступен/завис, используем поиск Firecrawl как резервный источник.
+  // Это сохраняет основной сценарий поиска, если в проекте настроен FIRECRAWL_API_KEY.
+  if (process.env.FIRECRAWL_API_KEY) {
+    try {
+      console.warn('⚠️ Tavily не ответил; пробуем резервный поиск Firecrawl')
+      const response = await firecrawlApp.search(shortQuery, {
+        limit,
+        timeout: 30000,
+        lang: 'ru',
+        country: 'ru'
+      })
+      if (response.success) {
+        const companies = (response.data || []).flatMap((result: any) => {
+          const url = result.url || result.metadata?.sourceURL
+          if (!url) return []
+          try {
+            const parsed = new URL(url)
+            if (isExcludedDomain(parsed.hostname.toLowerCase())) return []
+            return [{
+              company_name: result.title || result.metadata?.title || 'Неизвестная компания',
+              domain: parsed.hostname.replace(/^www\./, ''),
+              url,
+              snippet: result.markdown || result.description || result.metadata?.description || '',
+              source_provider: 'Firecrawl' as const,
+              source_url: url,
+              source_title: result.title || result.metadata?.title || '',
+              source_snippet: result.markdown || result.description || result.metadata?.description || ''
+            }]
+          } catch { return [] }
+        })
+        console.log(`✅ Firecrawl нашёл ${companies.length} компаний (резервный поиск)`)
+        return companies
+      }
+      throw new Error(response.error || 'Firecrawl вернул неуспешный ответ')
+    } catch (fallbackError: any) {
+      const fallbackMessage = String(fallbackError?.message || fallbackError).slice(0, 180)
+      const tavilyMessage = String(lastError?.message || lastError || 'неизвестная ошибка').slice(0, 180)
+      throw new Error(`Поиск не выполнен: Tavily — ${tavilyMessage}; Firecrawl — ${fallbackMessage}`)
+    }
+  }
+
+  throw new Error(`Tavily: ${String(lastError?.message || lastError || 'неизвестная ошибка').slice(0, 200)}. Проверьте TAVILY_API_KEY и доступ к API.`)
+}
+
+async function findPublicSocialSources(companyName: string, city: string, industry: string): Promise<{ provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[]> {
+  if (!process.env.TAVILY_API_KEY) return []
+  const stopWords = new Set(['ооо', 'ао', 'пао', 'зао', 'ип', 'компания', 'официальный', 'сайт', 'клиника', 'стоматология', 'медицинский', 'центр'])
+  const nameTokens = normalizeEvidence(companyName).replace(/[^a-zа-яё0-9]+/gi, ' ').split(/\s+/).filter(token => token.length >= 4 && !stopWords.has(token))
+  if (!nameTokens.length) return []
+  try {
+    const response = await tvly.search(`site:vk.com OR site:t.me "${companyName}" ${city} ${industry}`, {
+      searchDepth: 'basic',
+      maxResults: 8,
+      timeout: 12
+    })
+    const sources: { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[] = []
+    for (const result of response.results || []) {
+      try {
+        const parsed = new URL(result.url)
+        const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+        const provider = host === 'vk.com' || host.endsWith('.vk.com')
+          ? 'VK'
+          : host === 't.me' || host === 'telegram.me' || host.endsWith('.telegram.me')
+            ? 'Telegram'
+            : null
+        if (!provider) continue
+        const title = String(result.title || '').trim()
+        const snippet = String(result.content || '').replace(/\s+/g, ' ').trim().slice(0, 400)
+        const searchable = normalizeEvidence(`${title} ${snippet} ${parsed.pathname}`)
+        const matchedTokens = nameTokens.filter(token => searchable.includes(token))
+        if (matchedTokens.length < Math.min(2, nameTokens.length)) continue
+        if (sources.some(source => source.url === result.url)) continue
+        sources.push({ provider, url: result.url, title: title || result.url, snippet })
+        if (sources.length >= 3) break
+      } catch { /* пропускаем некорректные ссылки */ }
+    }
+    return sources
+  } catch (error: any) {
+    console.warn('  ⚠️ Поиск публичных страниц в соцсетях недоступен:', String(error?.message || error).slice(0, 120))
+    return []
+  }
 }
 
 // --- Этап 2: Обогащение данных через Firecrawl ---
-export async function enrichCompanyData(companies: any[], city: string, onProgress?: (processed: number, total: number) => void, options?: PipelineOptions) {
+export async function enrichCompanyData(companies: any[], city: string, industry: string, onProgress?: (processed: number, total: number) => void, options?: PipelineOptions) {
   console.log('🕷️ Обогащение данных...')
   const scoringCfg = loadScoringConfig(options?.scoring)
   const catalog = loadCatalog(options?.supplierCatalog)
@@ -495,22 +744,39 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
 
       const content = scrapeResult.markdown
 
-      // Сначала пробуем AI-извлечение (если включено), при неудаче — регэкспы
-      const ai = useAI ? await extractWithGemini(company.company_name, company.domain, content) : null
+      // Ищем только публичные страницы компаний; ссылки соцсетей не используются как доказательство профиля или города.
+      const [extraction, social_sources] = await Promise.all([
+        useAI ? extractWithLLM(company.company_name, company.domain, city, industry, content, catalog.items) : Promise.resolve(null),
+        findPublicSocialSources(company.company_name, city, industry)
+      ])
+      const ai = extraction?.data
       const lpr = ai && ai.lpr.length > 0 ? ai.lpr : extractLPRRegex(content)
-      const businessSize = ai ? ai.business_size : extractBusinessSizeRegex(content)
-      const wholesale = ai ? ai.wholesale : hasWholesaleSignals(content)
-      const reason = ai?.reason || ''
+      const businessSize = ai && ai.industry_match === 'yes' && ai.city_match === 'yes' ? ai.business_size : 'unknown'
+      const wholesale = ai && ai.industry_match === 'yes' && ai.city_match === 'yes' ? ai.wholesale : false
+      const reason = ai?.industry_evidence && ai?.city_evidence && ai?.customer_role_evidence && ai?.customer_role === 'buyer'
+        ? `Профиль подтверждён цитатами сайта: отрасль — «${ai.industry_evidence}»; город — «${ai.city_evidence}»; роль покупателя — «${ai.customer_role_evidence}».`
+        : ''
+      const industryVertical = inferVertical(industry)
+      const supplierVertical = catalogVertical(catalog)
+      const catalogConflict = industryVertical !== 'unknown' && supplierVertical !== 'unknown' && industryVertical !== supplierVertical
+      const explicitMismatch = catalogConflict || ai?.industry_match === 'no' || ai?.city_match === 'no' || ['supplier', 'competitor', 'other'].includes(ai?.customer_role || '')
+      const qualificationStatus = explicitMismatch
+        ? 'not_qualified'
+        : ai?.industry_match === 'yes' && ai?.city_match === 'yes' && ai?.customer_role === 'buyer'
+          ? 'qualified'
+          : 'needs_review'
 
       // Email: только адреса из текста сайта; принадлежность ЛПР не предполагается.
       const siteEmails = extractEmails(content)
       const lpr_emails = siteEmails
       const email_source = siteEmails.length > 0 ? 'website' : 'none'
 
-      const brands = extractBrands(content, catalog.items.map(item => item.brand))
+      const brand_evidence = catalogConflict ? [] : extractBrands(content, catalog.items.map(item => item.brand))
+      const brands = brand_evidence.map(item => item.brand)
       const matched_brands = getMatchedBrands(brands, catalog)
-      const address = extractAddress(content)
-      const geocoding = await getCoordinates(company.company_name, city, options?.useGeocode ?? true, address)
+      const address = ai?.address || extractAddress(content)
+      const verifiedCity = ai?.city_match === 'yes' ? city : ''
+      const geocoding = verifiedCity ? await getCoordinates(company.company_name, verifiedCity, options?.useGeocode ?? true, address) : undefined
       const score_breakdown = calculateScoreBreakdown(scoringCfg, {
         lprCount: lpr.length,
         emailsCount: siteEmails.length,
@@ -518,14 +784,43 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         businessSize,
         wholesale,
       })
-      const lead_score = score_breakdown.total
+      const rawLeadScore = score_breakdown.total
+      // Высокий скор нельзя выдавать без подтверждения отрасли и адреса филиала в целевом городе.
+      const lead_score = qualificationStatus === 'qualified'
+        ? rawLeadScore
+        : qualificationStatus === 'not_qualified' ? 0 : Math.min(rawLeadScore, Math.max(0, scoringCfg.tiers.b - 1))
+      if (lead_score !== rawLeadScore) {
+        score_breakdown.factors.push({
+          key: 'qualification',
+          label: 'Проверка профиля',
+          points: lead_score - rawLeadScore,
+          detail: qualificationStatus === 'not_qualified' ? 'Не соответствует профилю или целевому городу' : 'Ограничение до проверки профиля и адреса'
+        })
+        score_breakdown.total = lead_score
+      }
       const lead_tier = getLeadTier(scoringCfg, lead_score)
       const matched_skus = matchCatalogItems(brands, catalog)
 
       enrichedLeads.push({
         company_name: company.company_name,
         domain: company.domain,
-        city,
+        city: verifiedCity,
+        requested_city: city,
+        industry,
+        source_provider: company.source_provider,
+        source_url: company.source_url || company.url,
+        source_title: company.source_title || company.company_name,
+        source_snippet: String(company.source_snippet || company.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+        social_sources,
+        qualification_status: qualificationStatus,
+        llm_status: useAI ? (ai ? 'ok' : 'unavailable') : 'disabled',
+        llm_detail: extraction?.detail || '',
+        brand_evidence,
+        industry_evidence: ai?.industry_evidence || '',
+        city_evidence: ai?.city_evidence || '',
+        customer_role: ai?.customer_role || 'unknown',
+        customer_role_evidence: ai?.customer_role_evidence || '',
+        address_evidence: ai?.address_evidence || '',
         address,
         coordinates: geocoding ? { lat: geocoding.lat, lng: geocoding.lng } : undefined,
         coordinate_source: geocoding?.source,
@@ -619,7 +914,7 @@ export async function runPipeline(
   onProgress?.('search', companies.length, limit)
   if (companies.length === 0) return []
 
-  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), options)
+  const leads = await enrichCompanyData(companies, city, industry, (p, t) => onProgress?.('enrich', p, t), options)
   if (companies.length > 0 && leads.length === 0) {
     // Компании нашлись, но ни один сайт не спарсился — почти всегда это проблема Firecrawl
     throw new Error(`Firecrawl: найдено ${companies.length} компаний, но ни один сайт не удалось спарсить. Проверьте FIRECRAWL_API_KEY и баланс кредитов.`)
