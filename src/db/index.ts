@@ -52,6 +52,18 @@ async function runSchema() {
   }
 }
 
+const RETRYABLE_DATABASE_CODES = new Set([
+  'ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE',
+  '57P01', // administrator_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now
+])
+
+export function isRetryableDatabaseError(error: any): boolean {
+  const code = String(error?.code || '')
+  return RETRYABLE_DATABASE_CODES.has(code) || code.startsWith('08')
+}
+
 export async function initDb(): Promise<'pg' | 'json'> {
   const url = process.env.DATABASE_URL || ''
 
@@ -74,15 +86,22 @@ export async function initDb(): Promise<'pg' | 'json'> {
     pgPool = new Pool({
       connectionString: url,
       ssl: url.includes('supabase') ? { rejectUnauthorized: true } : undefined,
-      keepAlive: true
+      keepAlive: true,
+      connectionTimeoutMillis: 10_000,
+      idleTimeoutMillis: 30_000,
+      query_timeout: 30_000,
+      statement_timeout: 30_000,
     })
-    const RETRYABLE = ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE']
+    pgPool.on('error', (error: any) => {
+      console.error('⚠️ PostgreSQL закрыл неактивное соединение; пул создаст новое:', String(error?.code || error?.message || error))
+    })
     exec = async (sql, params) => {
       for (let attempt = 1; attempt <= 4; attempt++) {
         try {
           return (await pgPool.query(sql, params)).rows
         } catch (e: any) {
-          if (!RETRYABLE.includes(e?.code) || attempt === 4) throw e
+          if (!isRetryableDatabaseError(e) || attempt === 4) throw e
+          await new Promise(resolve => setTimeout(resolve, attempt * 250))
         }
       }
       return []
