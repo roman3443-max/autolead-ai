@@ -1299,14 +1299,15 @@ app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
 // ---------- boot ----------
 async function main() {
   assertAuthConfig()
-  const mode = await initDb()
-  console.log(`💾 Режим хранения: ${mode === 'pg' ? 'PostgreSQL' : 'JSON-файлы (fallback)'}`)
-  // Railway должен увидеть открытый порт сразу после готовности основной БД.
-  // Диагностика и восстановление фоновых задач не должны блокировать HTTP startup.
+  // Liveness не зависит от длительности подключения и применения схемы БД.
+  // До завершения initDb endpoint /api/ready отвечает, что база ещё не готова.
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`✅ Сервер запущен на порту ${PORT}`)
   })
   server.on('error', (err: any) => console.error('❌ Ошибка запуска сервера:', err))
+
+  const mode = await initDb()
+  console.log(`💾 Режим хранения: ${mode === 'pg' ? 'PostgreSQL' : 'JSON-файлы (fallback)'}`)
 
   const runMaintenance = async () => {
     try {
