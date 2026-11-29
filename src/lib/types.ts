@@ -1,4 +1,5 @@
 export interface Lpr { name: string; position: string; evidence?: string }
+export interface SocialSource { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }
 
 export interface ScoreFactor {
   key: string
@@ -24,6 +25,21 @@ export interface Lead {
   city: string
   address?: string
   industry?: string
+  source_provider?: 'Tavily' | 'Firecrawl'
+  source_url?: string
+  source_title?: string
+  source_snippet?: string
+  social_sources?: SocialSource[]
+  requested_city?: string
+  qualification_status?: 'qualified' | 'needs_review' | 'not_qualified'
+  brand_evidence?: { brand: string; quote: string }[]
+  llm_detail?: string
+  llm_status?: 'ok' | 'unavailable' | 'disabled'
+  industry_evidence?: string
+  city_evidence?: string
+  address_evidence?: string
+  customer_role?: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
+  customer_role_evidence?: string
   phone?: string
   source_type?: 'import' | 'search'
   source_name?: string
@@ -52,6 +68,7 @@ export interface Lead {
   status_history?: { status: string; date: string }[]
   sector_id?: string
   assigned_manager_id?: string
+  assignment_source?: 'manual' | 'sector'
   search_task_id?: string
   search_task_name?: string
 }

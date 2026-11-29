@@ -18,6 +18,7 @@ import SearchPage from './pages/SearchPage'
 import MapPage from './pages/MapPage'
 import ManagersPage from './pages/ManagersPage'
 import AnalyticsPage from './pages/AnalyticsPage'
+import LandingPage from './pages/LandingPage'
 
 function parseOfferRows(raw: any): any[] {
   const rows = Array.isArray(raw) ? raw : raw?.items
@@ -124,10 +125,12 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [searchTaskFilter, setSearchTaskFilter] = useState<{ id: string; name: string } | null>(null)
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null)
   const [leadEditMode, setLeadEditMode] = useState(false)
   const [leadEditDraft, setLeadEditDraft] = useState<any>(null)
   const [leadSaveBusy, setLeadSaveBusy] = useState(false)
+  const [leadRecheckBusy, setLeadRecheckBusy] = useState(false)
   const [newComment, setNewComment] = useState('')
   const [followUpDraft, setFollowUpDraft] = useState({ date: '', note: '', outcome: '' })
   const [proposalSelection, setProposalSelection] = useState<Record<string, number>>({})
@@ -151,6 +154,7 @@ export default function App() {
   const hasSupplierOffer = (supplierDraft?.catalogItems || []).length > 0
 
   const [authRequired, setAuthRequired] = useState(() => typeof window !== 'undefined' && !getToken())
+  const [landingVisible, setLandingVisible] = useState(() => typeof window !== 'undefined' && !getToken())
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
@@ -182,6 +186,7 @@ export default function App() {
       setUser(data.user)
       localStorage.setItem('auth_user', JSON.stringify(data.user))
       setAuthRequired(false)
+      setLandingVisible(false)
       setLoginPassword('')
       toast(`Добро пожаловать, ${data.user.name || data.user.email}`, 'success')
       loadData(); loadTasks(); loadSupplierConfig(); loadScoringConfig()
@@ -196,6 +201,12 @@ export default function App() {
     setToken('')
     setUser(null)
     localStorage.removeItem('auth_user')
+    setAuthRequired(true)
+    setLandingVisible(true)
+  }
+
+  const enterDemo = () => {
+    setLandingVisible(false)
     setAuthRequired(true)
   }
 
@@ -294,6 +305,11 @@ export default function App() {
 
   const handleRunTask = async (task: SearchTask) => {
     if (isPipelineRunning) { toast('Дождитесь завершения текущего поиска', 'error'); return }
+    // После автоперехода из задачи показываем именно её лиды, а не фильтр
+    // предыдущего запуска, оставшийся в состоянии таблицы.
+    setSearchTaskFilter({ id: task.id, name: task.name })
+    setSearchQuery('')
+    setStatusFilter('all')
     setIsPipelineRunning(true); setJob(null)
     try {
       const res = await apiFetch(`${API_URL}/api/search-tasks/${task.id}/run`, { method: 'POST' })
@@ -380,6 +396,48 @@ export default function App() {
   }
 
   // ---------- лиды ----------
+  const handleAssignManager = async (leadId: string, managerId: string) => {
+    try {
+      const res = await apiFetch(`${API_URL}/api/leads/${leadId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ assigned_manager_id: managerId || null })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { toast(data.error || 'Не удалось назначить менеджера', 'error'); return }
+      if (selectedLead?.id === leadId) setSelectedLead(data)
+      await loadData()
+      toast(managerId ? 'Ответственный назначен' : 'Назначение снято; правило сектора применено при наличии координат', 'success')
+    } catch { toast('Ошибка соединения с сервером', 'error') }
+  }
+
+  const handleRecheckLead = async (lead: Lead) => {
+    setLeadRecheckBusy(true)
+    try {
+      const res = await apiFetch(`${API_URL}/api/leads/${lead.id}/recheck`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { toast(data.error || 'Не удалось повторно проверить лид', 'error'); return }
+      if (!data.jobId) { toast('Сервер не вернул задачу перепроверки', 'error'); return }
+      toast('Перепроверка поставлена в очередь. Можно подождать результат в этой карточке.', 'info')
+      const deadline = Date.now() + 15 * 60 * 1000
+      let completed: any = null
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        const statusResponse = await apiFetch(`${API_URL}/api/pipeline-status/${data.jobId}`)
+        if (!statusResponse.ok) continue
+        const job = await statusResponse.json()
+        if (job.status === 'done' || job.status === 'error') { completed = job; break }
+      }
+      if (!completed) { toast('Перепроверка ещё выполняется. Обновите карточку через минуту.', 'info'); return }
+      if (completed.status === 'error') { toast(completed.error || 'Не удалось повторно проверить лид', 'error'); return }
+      const refreshed = await apiFetch(`${API_URL}/api/leads`)
+      const refreshedLeads: Lead[] = refreshed.ok ? await refreshed.json() : []
+      if (selectedLead?.id === lead.id) setSelectedLead(refreshedLeads.find(item => item.id === lead.id) || null)
+      await loadData()
+      toast(completed.llm_status === 'ok' ? 'Сайт повторно проверен: цитаты и статус LLM обновлены' : 'Сайт обновлён, но LLM не подтвердила данные', completed.llm_status === 'ok' ? 'success' : 'error')
+    } catch { toast('Ошибка соединения с сервером', 'error') }
+    finally { setLeadRecheckBusy(false) }
+  }
+
   const handleStatusChange = async (leadId: string, newStatus: string) => {
     const lead = leads.find(l => l.id === leadId)
     if (newStatus === 'contacted' && lead?.status !== 'contacted') {
@@ -489,7 +547,7 @@ export default function App() {
   }
 
   const buildLetter = (lead: Lead) => {
-    const topBrands = lead.brands.slice(0, 3).join(', ')
+    const topBrands = (lead.matched_brands || []).slice(0, 3).join(', ')
     const subject = `Коммерческое предложение для ${lead.company_name}${topBrands ? ' | ' + topBrands : ''}`
     const body = [
       `Добрый день, ${lead.lpr[0]?.name || 'коллеги'}!`,
@@ -729,7 +787,8 @@ export default function App() {
 
   // ---------- фильтр ----------
   const filteredLeads = useMemo(() => leads.filter(l => {
-    if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (searchTaskFilter && l.search_task_id !== searchTaskFilter.id) return false
+    if (statusFilter === 'needs_review' ? l.qualification_status !== 'needs_review' : statusFilter !== 'all' && l.status !== statusFilter) return false
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase()
     return (
@@ -742,7 +801,7 @@ export default function App() {
       (l.lpr_emails || []).some(e => e.toLowerCase().includes(q)) ||
       (l.brands || []).some(b => b.toLowerCase().includes(q))
     )
-  }), [leads, searchQuery, statusFilter])
+  }), [leads, searchQuery, statusFilter, searchTaskFilter])
 
   const TITLES: Record<TabId, string> = {
     search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
@@ -750,8 +809,9 @@ export default function App() {
   }
 
   const checklist = selectedLead ? [
-    { label: 'ЛПР найден с цитатой источника', done: selectedLead.lpr.some(person => Boolean(person.evidence)) },
-    { label: 'Email найден на сайте', done: selectedLead.email_source === 'website' && (selectedLead.lpr_emails || []).length > 0 },
+    { label: 'LLM-проверка профиля выполнена', done: selectedLead.llm_status === 'ok' },
+    { label: 'ЛПР найден с именем, должностью и цитатой', done: Array.isArray(selectedLead.lpr) && selectedLead.lpr.some(person => Boolean(person.name?.trim() && person.position?.trim() && person.evidence?.trim() && person.evidence.toLocaleLowerCase('ru-RU').includes(person.name.toLocaleLowerCase('ru-RU')))) },
+    { label: 'Email найден на сайте', done: selectedLead.email_source === 'website' && (selectedLead.lpr_emails || []).some(email => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) },
     { label: 'КП готово', done: Boolean(selectedLead.pdf_file) },
     { label: 'Текст письма скопирован', done: Boolean(copiedLetters[selectedLead.id]) },
     { label: 'КП отправлено', done: (selectedLead.activities || []).some(activity => activity.outcome === 'proposal_sent') },
@@ -760,6 +820,8 @@ export default function App() {
   const sm = selectedLead ? (STATUS_META[selectedLead.status] || STATUS_META.new) : STATUS_META.new
   const tm = selectedLead ? (TIER_META[selectedLead.lead_tier] || TIER_META.C) : TIER_META.C
   const sentStatusNeedsReview = Boolean(selectedLead && ['contacted', 'converted'].includes(selectedLead.status) && !(selectedLead.activities || []).some(activity => activity.outcome === 'proposal_sent'))
+
+  if (landingVisible) return <LandingPage onDemo={enterDemo} />
 
   return (
     <div className="min-h-screen md:flex">
@@ -797,7 +859,12 @@ export default function App() {
             onRunTask={handleRunTask}
             onEditTask={(t) => setTaskForm({ ...t, scoring: t.scoring ? { ...t.scoring, weights: { ...t.scoring.weights, brands: Number(t.scoring.weights.brands || 0) + Number(t.scoring.weights.content || 0), content: 0 } } : null })}
             onDeleteTask={handleDeleteTask}
-            onGoLeads={() => setActiveTab('table')}
+            onGoLeads={(task) => {
+              setSearchTaskFilter({ id: task.id, name: task.name })
+              setSearchQuery('')
+              setStatusFilter('all')
+              setActiveTab('table')
+            }}
             onOpenSettings={openSettings}
           />
         )}
@@ -810,6 +877,8 @@ export default function App() {
             statusFilter={statusFilter}
             setStatusFilter={setStatusFilter}
             filteredLeads={filteredLeads}
+            searchTaskFilter={searchTaskFilter}
+            onClearSearchTaskFilter={() => setSearchTaskFilter(null)}
             onOpenLead={handleOpenLead}
             onCopyLetter={handleCopyLetter}
             onDownloadPDF={handleDownloadPDF}
@@ -817,6 +886,8 @@ export default function App() {
             onPreviewImport={handlePreviewImport}
             onCommitImport={handleCommitImport}
             onStatusChange={handleStatusChange}
+            managers={managers}
+            onAssignManager={handleAssignManager}
           />
         )}
         {activeTab === 'map' && <MapPage leads={leads} sectors={sectors} managers={managers} onGeocodeMissing={handleGeocodeMissing} onGeocodeCity={handleGeocodeCity} onCreateSector={handleCreateSector} onUpdateSector={handleUpdateSector} onDeleteSector={handleDeleteSector} onOpenLead={handleOpenLead} />}
@@ -868,8 +939,8 @@ export default function App() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {[
                 ['Сайт', selectedLead.domain || '—'],
-                ['Город', selectedLead.city || '—'],
-                ['Вид деятельности', selectedLead.industry || '—'],
+                ['Город компании', selectedLead.qualification_status === 'qualified' ? selectedLead.city || '—' : `Не подтверждён${selectedLead.requested_city || selectedLead.city ? ` · искали: ${selectedLead.requested_city || selectedLead.city}` : ''}`],
+                ['Искомая отрасль', selectedLead.industry || '—'],
                 ['Адрес', selectedLead.address || '—'],
                 ['Телефон', selectedLead.phone || '—'],
                 ['Lead Score', String(selectedLead.lead_score)],
@@ -894,18 +965,88 @@ export default function App() {
                 </select>
               </div>
               <div>
+                <div className="label">Ответственный</div>
+                <select
+                  value={selectedLead.assigned_manager_id || ''}
+                  onChange={e => void handleAssignManager(selectedLead.id, e.target.value)}
+                  className="input !py-1.5 !px-2.5 text-[12px] !bg-ink-800"
+                  aria-label="Ответственный менеджер"
+                >
+                  <option value="">Не назначен{selectedLead.sector_id ? ' · сектор без менеджера' : ''}</option>
+                  {managers.map((manager: any) => <option key={manager.id} value={manager.id}>{manager.name}</option>)}
+                </select>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  {selectedLead.assignment_source === 'manual' ? 'Назначен вручную' : selectedLead.sector_id ? 'Назначен автоматически по сектору' : 'Можно назначить вручную или через сектор'}
+                </div>
+              </div>
+              <div>
                 <div className="label">Размер бизнеса</div>
                 <div className="text-sm text-slate-200">
-                  {SIZE_LABELS[selectedLead.business_size || 'unknown']}{selectedLead.wholesale ? ' · опт' : ''}
+                  {selectedLead.source_type === 'search' && selectedLead.qualification_status !== 'qualified'
+                    ? 'Не подтверждён'
+                    : `${SIZE_LABELS[selectedLead.business_size || 'unknown']}${selectedLead.wholesale ? ' · опт' : ''}`}
                 </div>
               </div>
               <div className="col-span-2 sm:col-span-3">
-                <div className="label">Источник</div>
+                <div className="label">Задача поиска</div>
                 <div className="text-sm text-slate-200">{selectedLead.search_task_name || 'Ручной импорт'}</div>
+                {selectedLead.source_url && <a href={selectedLead.source_url} target="_blank" rel="noreferrer" className="text-xs text-cyan-300 hover:text-cyan-200 underline underline-offset-2">Сайт-источник{selectedLead.source_provider ? ` · ${selectedLead.source_provider}` : ''}</a>}
+                {selectedLead.source_snippet && <div className="text-xs text-slate-400 mt-2 line-clamp-3">{selectedLead.source_snippet}</div>}
+                {selectedLead.social_sources?.length ? (
+                  <div className="mt-3 space-y-2">
+                    <div className="label">Публичные страницы соцсетей · найдены поиском, связь проверьте вручную</div>
+                    {selectedLead.social_sources.map((source, index) => (
+                      <div key={`${source.url}-${index}`} className="rounded-lg border border-line bg-ink-800/50 p-2.5">
+                        <a href={source.url} target="_blank" rel="noreferrer" className="text-xs text-cyan-300 hover:text-cyan-200 underline underline-offset-2">{source.provider}: {source.title || source.url}</a>
+                        {source.snippet && <div className="text-[11px] text-slate-400 mt-1">{source.snippet}</div>}
+                      </div>
+                    ))}
+                  </div>
+                ) : Array.isArray(selectedLead.social_sources) ? (
+                  <div className="text-[11px] text-slate-500 mt-2">Публичные страницы VK и Telegram в выдаче не найдены.</div>
+                ) : null}
               </div>
             </div>
 
-            {selectedLead.reason && (
+            {selectedLead.source_type === 'search' && (
+              <div className={`rounded-xl border px-4 py-3 ${selectedLead.qualification_status === 'qualified' ? 'border-emerald-500/30 bg-emerald-500/5' : selectedLead.qualification_status === 'not_qualified' ? 'border-rose-500/30 bg-rose-500/5' : 'border-amber-500/30 bg-amber-500/5'}`}>
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                    {selectedLead.qualification_status === 'qualified' ? 'Профиль подтверждён по источнику' : selectedLead.qualification_status === 'not_qualified' ? 'Не подходит по профилю поставщика' : 'Нужно проверить соответствие профилю'}
+                  </div>
+                  <button onClick={() => void handleRecheckLead(selectedLead)} disabled={leadRecheckBusy} className="btn-ghost !py-1.5 text-[11px] whitespace-nowrap">
+                    {leadRecheckBusy ? 'Проверяю сайт…' : 'Проверить заново'}
+                  </button>
+                </div>
+                <div className={`text-xs mb-2 ${selectedLead.llm_status === 'ok' ? 'text-emerald-300' : selectedLead.llm_status === 'unavailable' ? 'text-rose-300' : 'text-amber-300'}`}>
+                  LLM: {selectedLead.llm_status === 'ok' ? 'ответ получен' : selectedLead.llm_status === 'disabled' ? 'отключена для задачи' : selectedLead.llm_status === 'unavailable' ? 'недоступна; автоматическая квалификация не подтверждена' : 'для старой записи статус не сохранён'} {selectedLead.llm_detail}
+                </div>
+                {selectedLead.industry_evidence && <div className="text-xs text-slate-300">Отрасль: «{selectedLead.industry_evidence}»</div>}
+                {selectedLead.city_evidence && <div className="text-xs text-slate-300 mt-1">Город: «{selectedLead.city_evidence}»</div>}
+                {selectedLead.customer_role && <div className="text-xs text-slate-300 mt-1">Роль: {selectedLead.customer_role === 'buyer' ? 'покупатель' : selectedLead.customer_role === 'supplier' ? 'поставщик' : selectedLead.customer_role === 'competitor' ? 'конкурент' : selectedLead.customer_role === 'other' ? 'другая' : 'не установлена'}{selectedLead.customer_role_evidence ? ` · «${selectedLead.customer_role_evidence}»` : ''}</div>}
+                {selectedLead.address_evidence && <div className="text-xs text-slate-300 mt-1">Адрес: «{selectedLead.address_evidence}»</div>}
+                {selectedLead.requested_city && selectedLead.requested_city !== selectedLead.city && <div className="text-xs text-rose-300 mt-2">Искали в городе «{selectedLead.requested_city}». Фактический город не подтверждён — лид не привязан к карте.</div>}
+                {!selectedLead.industry_evidence && !selectedLead.city_evidence && !selectedLead.customer_role_evidence && <div className="text-xs text-slate-400">Нет проверенных цитат по профилю; высокий скор не присвоен.</div>}
+              </div>
+            )}
+
+            {selectedLead.score_breakdown && (
+              <div className="rounded-xl border border-line bg-ink-800/50 px-4 py-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-2">Основание скоринга · {selectedLead.score_breakdown.total}/100</div>
+                <div className="space-y-1.5">
+                  {selectedLead.score_breakdown.factors.map(factor => (
+                    <div key={factor.key} className="flex items-start justify-between gap-3 text-xs">
+                      <div className="text-slate-300">{factor.label}<div className="text-[10px] text-slate-500">{factor.detail}</div></div>
+                      <span className={`shrink-0 font-semibold tabular-nums ${factor.points < 0 ? 'text-rose-300' : factor.points > 0 ? 'text-emerald-300' : 'text-slate-500'}`}>
+                        {factor.points > 0 ? '+' : ''}{factor.points}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedLead.reason && selectedLead.qualification_status === 'qualified' && selectedLead.llm_status === 'ok' && (
               <div className="rounded-xl border-l-2 border-indigo-500 bg-indigo-500/5 px-4 py-3">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300 mb-1">Почему этому лиду стоит продавать</div>
                 <div className="text-[13px] text-slate-300 leading-relaxed">{selectedLead.reason}</div>
@@ -985,12 +1126,14 @@ export default function App() {
             </div>
 
             <div>
-              <div className="label">Бренды компании</div>
+              <div className="label">{selectedLead.source_type === 'search' ? 'Совпавшие бренды из предложения' : 'Бренды компании'}</div>
               <div className="flex flex-wrap gap-1.5">
-                {selectedLead.brands.map((b, i) => (
+                {(selectedLead.source_type === 'search' ? selectedLead.matched_brands || [] : selectedLead.brands || []).map((b, i) => (
                   <span key={i} className="chip bg-ink-700 text-slate-300 !px-2.5 !py-1">{b}</span>
                 ))}
+                {selectedLead.source_type === 'search' && !selectedLead.matched_brands?.length && <span className="text-xs text-slate-500">Подтверждённых совпадений нет.</span>}
               </div>
+              {selectedLead.brand_evidence?.map(item => <p key={item.brand} className="text-xs text-slate-400">{item.brand} · «{item.quote}»</p>)}
               <div className="label mt-3">Совпадение с предложением поставщика</div>
               <div className="text-[13px] text-slate-300">
                 {selectedLead.matched_brands?.length ? selectedLead.matched_brands.join(', ') : 'Совпавших брендов нет — брендовая часть скоринга не начислена.'}
