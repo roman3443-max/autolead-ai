@@ -1,15 +1,13 @@
 import express from 'express'
 import cors from 'cors'
 import path from 'path'
-import { runPipeline, enrichCompanyData, generateKP, rescoreLead, loadSearchDefaults, loadCatalog, matchCatalogItems, getCoordinates } from './src/pipeline.ts'
+import { runPipeline, generateKP, rescoreLead, loadSearchDefaults, loadCatalog, matchCatalogItems, getCoordinates } from './src/pipeline.ts'
 import { db, initDb, closeDb, dbMode } from './src/db/index.ts'
-import { authMiddleware, loginHandler, loginIpRateLimit, loginCredentialRateLimit, requireAdmin, assertAuthConfig } from './src/auth.ts'
-import { createRateLimiter } from './src/lib/rateLimit.ts'
+import { authMiddleware, loginHandler, requireAdmin, assertAuthConfig } from './src/auth.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 
 const app = express()
-const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
-app.set('trust proxy', 1)
+const PORT = process.env.PORT || 3001
 
 // Разрешённые источники (CORS). Переопределяется переменной ALLOWED_ORIGINS через запятую
 const DEFAULT_ORIGINS = [
@@ -105,24 +103,14 @@ function pointInRing(lng: number, lat: number, ring: [number, number][]): boolea
   return inside
 }
 
-function eligibleForSector(lead: any): boolean {
-  return lead.assignment_source === 'manual' || !lead.qualification_status || lead.qualification_status === 'qualified'
-}
-
 async function assignLeadToKnownSector(lead: any): Promise<void> {
-  if (lead?.assignment_source === 'manual') return
-  if (!eligibleForSector(lead) || !hasValidCoordinates(lead?.coordinates)) {
-    if (lead?.sector_id) await db.leads.update(lead.id, { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined }, lead.revision)
-    return
-  }
+  if (!hasValidCoordinates(lead?.coordinates)) return
   const sectors = await db.sectors.list()
   const sector = sectors.find((candidate: any) => {
     const ring = candidate?.polygon?.geometry?.coordinates?.[0]
     return Array.isArray(ring) && ring.length >= 4 && pointInRing(lead.coordinates.lng, lead.coordinates.lat, ring)
   })
-  await db.leads.update(lead.id, sector
-    ? { sector_id: sector.id, assigned_manager_id: sector.manager_id || undefined, assignment_source: 'sector' }
-    : { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined }, lead.revision)
+  if (sector) await db.leads.update(lead.id, { sector_id: sector.id, assigned_manager_id: sector.manager_id })
 }
 
 // Безопасное имя файла КП (защита от path traversal)
@@ -134,26 +122,10 @@ const kpFileName = (fileName: any): string | null => {
 
 // ---------- auth ----------
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'autolead-ai' })
+  res.json({ ok: true })
 })
 
-app.get('/api/ready', async (req, res) => {
-  const databaseReady = await db.ping()
-  const integrations = {
-    tavily: Boolean(process.env.TAVILY_API_KEY),
-    firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
-    llm: Boolean(process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
-  }
-  const ready = databaseReady && dbMode() === 'pg' && Object.values(integrations).every(Boolean)
-  res.status(ready ? 200 : 503).json({
-    ready,
-    storage: dbMode(),
-    database: databaseReady ? 'connected' : 'unavailable',
-    integrations,
-  })
-})
-
-app.post('/api/auth/login', loginIpRateLimit, loginCredentialRateLimit, loginHandler)
+app.post('/api/auth/login', loginHandler)
 app.get('/api/auth/me', authMiddleware, (req: any, res) => res.json(req.user))
 app.use('/api', authMiddleware)
 
@@ -253,8 +225,7 @@ app.post('/api/leads/import', async (req, res) => {
       const rawBrands = Array.isArray(raw?.brands) ? raw.brands : String(raw?.brands || '').split(/[;,|]/)
       const brands = [...new Set(rawBrands.map((brand: any) => String(brand).trim()).filter(Boolean))].slice(0, 30)
       const lat = Number(raw?.lat), lng = Number(raw?.lng)
-      const supplied = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')
-      const hasCoordinates = supplied(raw?.lat) && supplied(raw?.lng) && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+      const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
       const lead: any = {
         company_name, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
         phone,
@@ -349,18 +320,10 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 })
 
 app.put('/api/leads/:id', async (req, res) => {
-  const editable = new Set(['company_name','domain','city','industry','address','phone','brands','lpr','lpr_emails','email_source','status','status_history','comments','assigned_manager_id'])
-  if (Object.keys(req.body || {}).some(key => !editable.has(key))) return res.status(400).json({error:'Поле недоступно для ручного изменения'})
   const body: any = { ...req.body }
-  const original = await db.leads.get(req.params.id)
-  if (!original) return res.status(404).json({error:'Лид не найден'})
-  delete body.email_source
-  if (body.lpr_emails !== undefined && Array.isArray(body.lpr_emails)) {
-    body.email_source = JSON.stringify(body.lpr_emails) === JSON.stringify(original.lpr_emails)
-      ? original.email_source : body.lpr_emails.length ? 'manual' : 'none'
-  }
   if (body.status === 'contacted') {
-    if (original.status !== 'contacted') return res.status(409).json({ error: 'Зафиксируйте фактическую отправку КП в блоке «Результат контакта»' })
+    const current = await db.leads.get(req.params.id)
+    if (current && current.status !== 'contacted') return res.status(409).json({ error: 'Зафиксируйте фактическую отправку КП в блоке «Результат контакта»' })
   }
   if (body.company_name !== undefined) {
     body.company_name = String(body.company_name || '').trim()
@@ -385,7 +348,7 @@ app.put('/api/leads/:id', async (req, res) => {
     body.lpr = body.lpr.map((person: any) => ({
       name: String(person?.name || '').trim().slice(0, 120),
       position: String(person?.position || '').trim().slice(0, 120),
-      evidence: (original.lpr || []).find((x: any) => x.name === person?.name && x.position === person?.position)?.evidence || '',
+      evidence: String(person?.evidence || '').trim().slice(0, 1000),
     })).filter((person: any) => person.name)
   }
   if (body.lpr_emails !== undefined) {
@@ -402,15 +365,6 @@ app.put('/api/leads/:id', async (req, res) => {
     if (!Array.isArray(body.brands) || body.brands.length > 30) return res.status(400).json({ error: 'Можно сохранить не более 30 брендов' })
     body.brands = [...new Set(body.brands.map((brand: any) => String(brand).trim().slice(0, 100)).filter(Boolean))]
   }
-  if (body.assignment_source !== undefined && body.assigned_manager_id === undefined) delete body.assignment_source
-  if (body.assigned_manager_id !== undefined) {
-    const managerId = String(body.assigned_manager_id || '')
-    if (managerId && !(await db.managers.list()).some((manager: any) => manager.id === managerId)) {
-      return res.status(400).json({ error: 'Выбранный менеджер не найден' })
-    }
-    body.assigned_manager_id = managerId || undefined
-    body.assignment_source = managerId ? 'manual' : 'sector'
-  }
   if (body.pdf_file !== undefined) {
     if (body.pdf_file === null || body.pdf_file === '') {
       body.pdf_file = null
@@ -421,10 +375,6 @@ app.put('/api/leads/:id', async (req, res) => {
   delete body.id
   let updated = await db.leads.update(req.params.id, body)
   if (!updated) return res.status(404).json({ error: 'Лид не найден' })
-  if (body.assignment_source === 'sector') {
-    await assignLeadToKnownSector(updated)
-    updated = await db.leads.get(req.params.id) || updated
-  }
   const scoringFieldsChanged = ['lpr', 'lpr_emails', 'brands', 'business_size', 'wholesale'].some(field => body[field] !== undefined)
   if (scoringFieldsChanged) {
     const supplier = (await db.settings.get('supplier_config')) || {}
@@ -432,140 +382,11 @@ app.put('/api/leads/:id', async (req, res) => {
     const scored = rescoreLead(updated, scoring, getSupplierCatalog(supplier))
     updated = await db.leads.update(req.params.id, {
       lead_score: scored.lead_score, lead_tier: scored.lead_tier,
-      score_breakdown: scored.score_breakdown,
-      matched_brands: scored.matched_brands, matched_skus: scored.matched_skus
+      matched_brands: scored.matched_brands, matched_skus: scored.matched_skus,
+      score_breakdown: scored.score_breakdown
     })
   }
   res.json(updated)
-})
-
-const recheckRateLimit = createRateLimiter({
-  windowMs: 5 * 60 * 1000,
-  max: 1,
-  keyGenerator: req => `${String(req.user?.email || 'unknown')}:${String(req.params?.id || '')}`,
-  message: 'Этот лид уже недавно отправляли на перепроверку. Подождите несколько минут.'
-})
-const MAX_CONCURRENT_RECHECKS = Math.max(1, Math.min(4, Number.parseInt(process.env.MAX_CONCURRENT_RECHECKS || '2', 10) || 2))
-const activeRecheckJobs = new Map<string, string>()
-
-app.post('/api/leads/:id/recheck', recheckRateLimit, async (req: any, res) => {
-  const lead = await db.leads.get(req.params.id)
-  if (!lead) return res.status(404).json({ error: 'Лид не найден' })
-  if (lead.source_type !== 'search') return res.status(409).json({ error: 'Повторная проверка доступна для лидов из поиска' })
-
-  const task = lead.search_task_id ? await db.tasks.get(lead.search_task_id) : null
-  const city = String(task?.city || lead.requested_city || lead.city || '').trim()
-  const industry = String(task?.industry || lead.industry || '').trim()
-  if (!city || !industry) return res.status(422).json({ error: 'Не удалось определить город и отрасль исходного поиска' })
-
-  const runningForLead = Object.values(pipelineJobs).find((job: any) => job.kind === 'recheck' && job.lead_id === lead.id && job.status === 'running') as any
-  if (runningForLead && runningForLead.owner_email !== req.user.email) return res.status(409).json({error:'Лид уже проверяется'})
-  if (runningForLead) return res.status(202).json({ jobId: runningForLead.id, alreadyRunning: true })
-  if (activeRecheckJobs.size >= MAX_CONCURRENT_RECHECKS) {
-    res.setHeader('Retry-After', '60')
-    return res.status(429).json({ error: 'Сервис перепроверяет другие лиды. Попробуйте через минуту.' })
-  }
-
-  const sourceUrl = String(lead.source_url || (lead.domain ? `https://${lead.domain}` : '')).trim()
-  let parsedUrl: URL
-  try {
-    parsedUrl = new URL(sourceUrl)
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('invalid protocol')
-  } catch {
-    return res.status(422).json({ error: 'У лида нет корректного http/https адреса для перепроверки' })
-  }
-
-  const jobId = `recheck_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-  const job = {
-    id: jobId,
-    kind: 'recheck',
-    lead_id: lead.id,
-    owner_email: req.user?.email,
-    status: 'running',
-    stage: 'enrich',
-    processed: 0,
-    total: 1,
-    added: 0,
-    totalFound: 1,
-    message: 'Перепроверяем сайт и доказательства...',
-    startedAt: new Date().toISOString(),
-  }
-  if (activeRecheckJobs.has(lead.id)) return res.status(409).json({error:'Лид уже проверяется'})
-  activeRecheckJobs.set(lead.id, jobId)
-  let release: (() => Promise<void>) | null = null
-  try {
-    release = await db.jobs.reserveRecheck(jobId, lead.id, MAX_CONCURRENT_RECHECKS)
-    if (!release) { activeRecheckJobs.delete(lead.id); return res.status(429).json({error:'Перепроверка уже выполняется или очередь занята'}) }
-    await db.jobs.create(job)
-  } catch (error) {
-    activeRecheckJobs.delete(lead.id)
-    await release?.()
-    console.error('❌ Не удалось создать задачу перепроверки:', error)
-    return res.status(503).json({ error: 'Не удалось поставить перепроверку в очередь. Попробуйте позже.' })
-  }
-  pipelineJobs[jobId] = job
-
-  void (async () => {
-    try {
-    const supplier = (await db.settings.get('supplier_config')) || {}
-    const globalScoring = (await db.settings.get('scoring_config')) || {}
-    const catalog = getSupplierCatalog(supplier)
-    const result = await enrichCompanyData([{
-      company_name: lead.company_name,
-      domain: lead.domain || parsedUrl.hostname,
-      url: sourceUrl,
-      source_provider: lead.source_provider || 'Tavily',
-      source_url: sourceUrl,
-      source_title: lead.source_title || lead.company_name,
-      source_snippet: lead.source_snippet || ''
-    }], city, industry, undefined, {
-      useAI: true,
-      useGeocode: true,
-      scoring: globalScoring,
-      supplierCatalog: catalog
-    })
-    if (!result.length) throw new Error('Не удалось повторно загрузить страницу компании')
-
-    const fresh = result[0]
-    const manualLpr = (Array.isArray(lead.lpr) ? lead.lpr : []).filter((person: any) => !person.evidence)
-    const freshLpr = Array.isArray(fresh.lpr) ? fresh.lpr : []
-    const lpr = [...manualLpr, ...freshLpr.filter((person: any) => !manualLpr.some((manual: any) => String(manual.name).toLowerCase() === String(person.name).toLowerCase()))]
-    const preserveManualEmail = ['manual', 'import'].includes(lead.email_source)
-    const manualAssignment = lead.assignment_source === 'manual'
-    const updated = await db.leads.update(lead.id, {
-      ...fresh,
-      id: lead.id,
-      source_type: lead.source_type,
-      search_task_id: lead.search_task_id,
-      search_task_name: lead.search_task_name,
-      status: lead.status,
-      status_history: lead.status_history,
-      comments: lead.comments,
-      activities: lead.activities,
-      next_contact_at: lead.next_contact_at,
-      pdf_file: lead.pdf_file,
-      phone: lead.phone,
-      lpr,
-      lpr_emails: preserveManualEmail ? lead.lpr_emails : fresh.lpr_emails,
-      email_source: preserveManualEmail ? lead.email_source : fresh.email_source,
-      sector_id: manualAssignment ? lead.sector_id : undefined,
-      assigned_manager_id: manualAssignment ? lead.assigned_manager_id : undefined,
-      assignment_source: manualAssignment ? 'manual' : undefined
-    }, Number(lead.revision || 0))
-    if (!updated) throw new Error('Карточка изменилась во время проверки. Повторите проверку.')
-    await assignLeadToKnownSector(updated)
-    const freshLead = await db.leads.get(lead.id)
-    await updateJob(jobId, { status: 'done', stage: 'done', processed: 1, message: 'Перепроверка завершена', llm_status: freshLead?.llm_status || 'unknown' })
-    } catch (error: any) {
-      console.error('❌ Повторная проверка лида завершилась ошибкой:', error)
-      await updateJob(jobId, { status: 'error', error: error?.message?.startsWith('Карточка изменилась') ? error.message : 'Не удалось повторно проверить лид. Проверьте доступность Firecrawl и LLM.' })
-    } finally {
-      await release?.()
-      activeRecheckJobs.delete(lead.id)
-    }
-  })()
-
-  res.status(202).json({ jobId })
 })
 
 app.post('/api/leads/:id/generate-kp', async (req, res) => {
@@ -654,7 +475,7 @@ app.post('/api/leads/rescore', async (req, res) => {
   for (const l of leads) {
     const r = rescoreLead(l, scoring, catalog)
     dist[r.lead_tier] = (dist[r.lead_tier] || 0) + 1
-    await db.leads.update(l.id, { lead_score: r.lead_score, lead_tier: r.lead_tier, score_breakdown: r.score_breakdown, matched_brands: r.matched_brands, matched_skus: r.matched_skus })
+    await db.leads.update(l.id, { lead_score: r.lead_score, lead_tier: r.lead_tier, matched_brands: r.matched_brands, matched_skus: r.matched_skus, score_breakdown: r.score_breakdown })
   }
   console.log(`♻️ Пересчитано ${leads.length} лидов: A=${dist.A} B=${dist.B} C=${dist.C}`)
   res.json({ rescored: leads.length, distribution: dist })
@@ -735,12 +556,8 @@ app.post('/api/sectors', async (req, res) => {
   const leads = await db.leads.list()
   let assigned = 0
   for (const lead of leads) {
-    if (eligibleForSector(lead) && hasValidCoordinates(lead.coordinates) && pointInRing(Number(lead.coordinates.lng), Number(lead.coordinates.lat), ring)) {
-      await db.leads.update(lead.id, {
-        sector_id: newSector.id,
-        assigned_manager_id: lead.assignment_source === 'manual' ? lead.assigned_manager_id : (newSector.manager_id || undefined),
-        assignment_source: lead.assignment_source === 'manual' ? 'manual' : 'sector'
-      })
+    if (hasValidCoordinates(lead.coordinates) && pointInRing(Number(lead.coordinates.lng), Number(lead.coordinates.lat), ring)) {
+      await db.leads.update(lead.id, { sector_id: newSector.id, assigned_manager_id: newSector.manager_id })
       assigned++
     }
   }
@@ -789,26 +606,16 @@ app.put('/api/sectors/:id', async (req, res) => {
   const leads = await db.leads.list()
   let assigned = 0
   for (const lead of leads) {
-    if (!eligibleForSector(lead) || !hasValidCoordinates(lead.coordinates)) {
-      if (lead.sector_id === updated.id) {
-        await db.leads.update(lead.id, lead.assignment_source === 'manual'
-          ? { sector_id: undefined, assigned_manager_id: lead.assigned_manager_id, assignment_source: 'manual' }
-          : { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined })
-      }
+    if (!hasValidCoordinates(lead.coordinates)) {
+      if (lead.sector_id === updated.id) await db.leads.update(lead.id, { sector_id: undefined, assigned_manager_id: undefined })
       continue
     }
     const isInside = pointInRing(Number(lead.coordinates.lng), Number(lead.coordinates.lat), polygon.geometry.coordinates[0])
     if (isInside) {
-      await db.leads.update(lead.id, {
-        sector_id: updated.id,
-        assigned_manager_id: lead.assignment_source === 'manual' ? lead.assigned_manager_id : (updated.manager_id || undefined),
-        assignment_source: lead.assignment_source === 'manual' ? 'manual' : 'sector'
-      })
+      await db.leads.update(lead.id, { sector_id: updated.id, assigned_manager_id: updated.manager_id })
       assigned++
     } else if (lead.sector_id === updated.id) {
-      await db.leads.update(lead.id, lead.assignment_source === 'manual'
-        ? { sector_id: undefined, assigned_manager_id: lead.assigned_manager_id, assignment_source: 'manual' }
-        : { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined })
+      await db.leads.update(lead.id, { sector_id: undefined, assigned_manager_id: undefined })
       await assignLeadToKnownSector({ ...lead, sector_id: undefined, assigned_manager_id: undefined })
     } else if (lead.sector_id === undefined || lead.sector_id === null) {
       await assignLeadToKnownSector(lead)
@@ -824,9 +631,7 @@ app.delete('/api/sectors/:id', async (req, res) => {
   let unassigned = 0
   for (const lead of leads) {
     if (lead.sector_id === sector.id) {
-      await db.leads.update(lead.id, lead.assignment_source === 'manual'
-        ? { sector_id: undefined, assigned_manager_id: lead.assigned_manager_id, assignment_source: 'manual' }
-        : { sector_id: undefined, assigned_manager_id: undefined, assignment_source: undefined })
+      await db.leads.update(lead.id, { sector_id: undefined, assigned_manager_id: undefined })
       unassigned++
     }
   }
@@ -877,7 +682,7 @@ app.get('/api/supplier-config', async (req, res) => {
   })
 })
 
-app.put('/api/supplier-config', requireAdmin, async (req, res) => {
+app.put('/api/supplier-config', async (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (!name) return res.status(400).json({ error: 'Название компании обязательно' })
   const fields = ['contact', 'email', 'phone', 'website', 'inn', 'address', 'payment_terms', 'delivery', 'warranty', 'offer_validity', 'offer_text']
@@ -919,7 +724,7 @@ app.get('/api/scoring-config', async (req, res) => {
   })
 })
 
-app.put('/api/scoring-config', requireAdmin, async (req, res) => {
+app.put('/api/scoring-config', async (req, res) => {
   const b = req.body || {}
   const weights: any = {}
   for (const k of ['lpr', 'emails', 'brands', 'businessSize', 'wholesale', 'content']) {
@@ -1009,7 +814,7 @@ async function launchPipelineJob(params: {
   const { city, industry, limit, options, source, onComplete } = params
   const safeLimit = Math.min(Math.max(parseInt(limit as any) || 5, 1), 20)
 
-  const running = Object.values(pipelineJobs).find((j: any) => j.kind !== 'recheck' && j.status === 'running')
+  const running = Object.values(pipelineJobs).find((j: any) => j.status === 'running')
   if (running) return null
 
   const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -1099,20 +904,13 @@ async function launchPipelineJob(params: {
       const knownLeadKeys = new Set(existingLeads.flatMap((lead: any) => getLeadDedupeKeys(lead)))
 
       let addedCount = 0
-      let rejectedCount = 0
       await updateJob(jobId, { stage: 'save', processed: 0, total: newLeads.length, message: stageText.save })
       for (const [index, lead] of newLeads.entries()) {
-        if (lead.qualification_status === 'not_qualified') {
-          rejectedCount++
-          await updateJob(jobId, { stage: 'save', processed: index + 1, total: newLeads.length, message: stageText.save })
-          continue
-        }
         const dedupeKeys = getLeadDedupeKeys(lead)
         if (!dedupeKeys.some(key => knownLeadKeys.has(key))) {
           const savedLead = {
             ...lead,
             ...source,
-            source_type: 'search',
             id: `lead_${Date.now()}_${addedCount}`,
             status: 'new',
             pdf_file: null,
@@ -1129,9 +927,9 @@ async function launchPipelineJob(params: {
         await updateJob(jobId, { stage: 'save', processed: index + 1, total: newLeads.length, message: stageText.save })
       }
 
-      const qualifiedCount = newLeads.filter((lead: any) => lead.qualification_status === 'qualified').length
-      const reviewCount = newLeads.filter((lead: any) => lead.qualification_status !== 'qualified' && lead.qualification_status !== 'not_qualified').length
-      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов`
+      const message = addedCount > 0
+        ? `Найдено ${newLeads.length}, добавлено ${addedCount} новых лидов`
+        : `Найдено ${newLeads.length} компаний, все уже есть в базе`
       await updateJob(jobId, { status: 'done', stage: 'done', processed: newLeads.length, total: newLeads.length, added: addedCount, totalFound: newLeads.length, message })
       console.log(`✅ Job ${jobId}: ${message}`)
       onComplete?.({ status: 'done', found: newLeads.length, added: addedCount })
@@ -1177,10 +975,9 @@ app.post('/api/run-pipeline', runCooldown, async (req, res) => {
   res.json({ jobId: launched.jobId })
 })
 
-app.get('/api/pipeline-status/:jobId', async (req: any, res) => {
+app.get('/api/pipeline-status/:jobId', async (req, res) => {
   const job = pipelineJobs[req.params.jobId] || await db.jobs.get(req.params.jobId)
   if (!job) return res.status(404).json({ error: 'Задача не найдена' })
-  if (job.owner_email && job.owner_email !== req.user?.email) return res.status(404).json({ error: 'Задача не найдена' })
   res.json(job)
 })
 
@@ -1299,21 +1096,21 @@ app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
 // ---------- boot ----------
 async function main() {
   assertAuthConfig()
-  // Liveness не зависит от длительности подключения и применения схемы БД.
-  // До завершения initDb endpoint /api/ready отвечает, что база ещё не готова.
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`✅ Сервер запущен на порту ${PORT}`)
-  })
-  server.on('error', (err: any) => console.error('❌ Ошибка запуска сервера:', err))
-
   const mode = await initDb()
   console.log(`💾 Режим хранения: ${mode === 'pg' ? 'PostgreSQL' : 'JSON-файлы (fallback)'}`)
+  try {
+    const counts = { leads: (await db.leads.list()).length, tasks: (await db.tasks.list()).length, users: (await db.users.list()).length }
+    console.log(`📊 В базе: лидов ${counts.leads}, задач ${counts.tasks}, пользователей ${counts.users}`)
+  } catch { /* ignore */ }
 
-  const runMaintenance = async () => {
+  // Джобы, прерванные рестартом, помечаем ошибкой
+  const stale = await db.jobs.markStaleRunningAsError()
+  if (stale) console.log(`⚠️ Прервано рестартом: ${stale} задач пайплайна`)
+  const orphanedTasks = await recoverOrphanedRunningSearchTasks()
+  if (orphanedTasks) console.log(`⚠️ Снято зависших статусов поиска: ${orphanedTasks}`)
+
+  const staleJobSweep = setInterval(async () => {
     try {
-      const counts = { leads: (await db.leads.list()).length, tasks: (await db.tasks.list()).length, users: (await db.users.list()).length }
-      console.log(`📊 В базе: лидов ${counts.leads}, задач ${counts.tasks}, пользователей ${counts.users}`)
-      if (dbMode() === 'pg') await db.jobs.markOrphanedRechecksAsError()
       const recovered = await db.jobs.markStaleRunningAsError()
       if (recovered) console.log(`⚠️ Помечено прерванными после истечения lease: ${recovered} задач`)
       const orphaned = await recoverOrphanedRunningSearchTasks()
@@ -1321,14 +1118,17 @@ async function main() {
     } catch (error) {
       console.error('⚠️ Не удалось проверить зависшие задачи:', error)
     }
-  }
-  void runMaintenance()
-  const staleJobSweep = setInterval(runMaintenance, 60_000)
+  }, 60_000)
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`✅ Сервер запущен на порту ${PORT}`)
+  })
+  server.on('error', (err: any) => console.error('❌ Ошибка запуска сервера:', err))
 
   const shutdown = async () => {
     console.log('🛑 Остановка...')
     clearInterval(staleJobSweep)
-    const active = Object.values(pipelineJobs).find((job: any) => job.kind !== 'recheck' && job.status === 'running') as any
+    const active = Object.values(pipelineJobs).find((job: any) => job.status === 'running') as any
     if (active) {
       await updateJob(active.id, { status: 'error', error: 'Сервер остановлен во время выполнения задачи' })
       if (active.search_task_id) {

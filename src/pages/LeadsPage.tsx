@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Search, Download, Inbox, Copy, FileDown, Users, Sparkles, Briefcase, Upload, X } from 'lucide-react'
+import { Search, Download, Inbox, Copy, FileDown, Users, Sparkles, Briefcase, Upload } from 'lucide-react'
 import { CenterModal } from '../components/Drawer'
 import { Lead, STATUS_META, TIER_META, SIZE_LABELS } from '../lib/types'
 import StatCard, { StatSkeleton } from '../components/StatCard'
@@ -12,8 +12,6 @@ interface Props {
   statusFilter: string
   setStatusFilter: (v: string) => void
   filteredLeads: Lead[]
-  searchTaskFilter: { id: string; name: string } | null
-  onClearSearchTaskFilter: () => void
   onOpenLead: (lead: Lead) => void
   onCopyLetter: (lead: Lead) => void
   onDownloadPDF: (lead: Lead) => void
@@ -21,8 +19,6 @@ interface Props {
   onPreviewImport: (rows: any[], sourceName: string) => Promise<any>
   onCommitImport: (rows: any[], sourceName: string) => Promise<any>
   onStatusChange: (leadId: string, status: string) => void
-  managers: any[]
-  onAssignManager: (leadId: string, managerId: string) => void
 }
 
 
@@ -170,18 +166,6 @@ export default function LeadsPage(p: Props) {
         </div>
       )}
 
-      {p.searchTaskFilter && (
-        <div className="card flex items-center justify-between gap-3 flex-wrap px-4 py-3">
-          <div className="text-sm text-slate-300">
-            Лиды задачи: <span className="font-semibold text-white">{p.searchTaskFilter.name}</span>
-            <span className="ml-2 text-xs text-slate-500">Показаны только компании, добавленные этим поиском.</span>
-          </div>
-          <button type="button" onClick={p.onClearSearchTaskFilter} className="btn-ghost !py-1.5 text-xs">
-            <X size={13} /> Показать всю базу
-          </button>
-        </div>
-      )}
-
       <section className="card p-4 md:p-5 space-y-4">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
@@ -275,13 +259,10 @@ export default function LeadsPage(p: Props) {
             </select>
             <select value={p.statusFilter} onChange={e => p.setStatusFilter(e.target.value)} className="input !w-auto !py-2 text-[13px]">
               <option value="all">Все статусы</option>
-              <option value="needs_review">Требует проверки</option>
               {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
             </select>
             <div className="text-[13px] text-slate-500 ml-auto">
-              {p.searchTaskFilter ? 'В этой задаче: ' : 'Найдено: '}
-              <span className="text-slate-200 font-semibold tabular-nums">{visibleLeads.length}</span>
-              {!p.searchTaskFilter && <> из {p.leads.length}</>}
+              Найдено: <span className="text-slate-200 font-semibold tabular-nums">{visibleLeads.length}</span> из {p.leads.length}
             </div>
             <button onClick={() => fileInput.current?.click()} disabled={importBusy} className="btn-ghost !py-2 text-[13px]">
               <Upload size={14} /> Импорт CSV
@@ -328,10 +309,9 @@ export default function LeadsPage(p: Props) {
                 <tr className="border-b border-line">
                   <th className="th">Компания</th>
                   <th className="th">ЛПР и контакты</th>
-                  <th className="th">Бренды · упоминания и совпадения</th>
+                  <th className="th">Бренды</th>
                   <th className="th">Скор</th>
                   <th className="th">Статус</th>
-                  <th className="th">Ответственный</th>
                   <th className="th text-right !pr-5">Действия</th>
                 </tr>
               </thead>
@@ -344,18 +324,12 @@ export default function LeadsPage(p: Props) {
                       <td className="td cursor-pointer" onClick={() => p.onOpenLead(lead)}>
                         <div className="font-semibold text-slate-100 hover:text-indigo-300 transition-colors">{lead.company_name}</div>
                         <div className="text-[12px] text-slate-500 mt-0.5">{lead.domain}</div>
-                        {lead.source_url && <a href={lead.source_url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="block text-[11px] text-cyan-400 hover:text-cyan-300 mt-1 underline underline-offset-2">Источник поиска{lead.source_provider ? ` · ${lead.source_provider}` : ''}</a>}
                         <div className="flex gap-1.5 mt-1.5 flex-wrap">
                           {lead.industry && <span className='chip bg-indigo-500/10 text-indigo-300'>{lead.industry}</span>}
-                          {lead.qualification_status === 'qualified'
-                            ? <span className="chip bg-emerald-500/10 text-emerald-300">Профиль подтверждён</span>
-                            : lead.qualification_status === 'not_qualified'
-                              ? <span className="chip bg-rose-500/10 text-rose-300">Не подходит</span>
-                              : lead.source_type === 'search' && <span className="chip bg-amber-500/10 text-amber-300">Проверить профиль</span>}
-                          {lead.business_size && lead.business_size !== 'unknown' && (lead.source_type !== 'search' || lead.qualification_status === 'qualified') && (
+                          {lead.business_size && lead.business_size !== 'unknown' && (
                             <span className="chip bg-sky-500/10 text-sky-300">{SIZE_LABELS[lead.business_size]}</span>
                           )}
-                          {lead.wholesale && (lead.source_type !== 'search' || lead.qualification_status === 'qualified') && <span className="chip bg-emerald-500/10 text-emerald-300">Опт</span>}
+                          {lead.wholesale && <span className="chip bg-emerald-500/10 text-emerald-300">Опт</span>}
                           {lead.search_task_name && (
                             <span className="chip bg-violet-500/10 text-violet-300" title={`Задача поиска: ${lead.search_task_name}`}>
                               {lead.search_task_name}
@@ -390,22 +364,11 @@ export default function LeadsPage(p: Props) {
                         )}
                       </td>
                       <td className="td">
-                        <div className="max-w-[220px] space-y-1.5">
-                          <div>
-                            <div className="text-[10px] uppercase tracking-wide text-slate-600 mb-1">Есть в предложении поставщика</div>
-                            {lead.matched_brands?.length ? (
-                              <div className="flex flex-wrap gap-1">
-                                {lead.matched_brands.slice(0, 4).map((brand, i) => <span key={i} className="chip bg-emerald-500/10 text-emerald-300">{brand}</span>)}
-                                {lead.matched_brands.length > 4 && <span className="text-[11px] text-slate-500">+{lead.matched_brands.length - 4}</span>}
-                              </div>
-                            ) : <span className="text-[11px] text-slate-500">Нет совпадений</span>}
-                          </div>
-                          {!!lead.brands?.length && (lead.source_type === 'import' || Boolean(lead.matched_brands?.length)) && (
-                            <div className="text-[11px] text-slate-500 leading-snug">
-                              {lead.source_type === 'import' ? 'В исходном импорте: ' : 'Упоминания на сайте · наличие не подтверждено: '}
-                              {lead.brands.slice(0, 5).join(', ')}{lead.brands.length > 5 ? ` и ещё ${lead.brands.length - 5}` : ''}
-                            </div>
-                          )}
+                        <div className="flex flex-wrap gap-1 max-w-[180px]">
+                          {lead.brands.slice(0, 4).map((b, i) => (
+                            <span key={i} className="chip bg-ink-700 text-slate-300">{b}</span>
+                          ))}
+                          {lead.brands.length > 4 && <span className="text-[11px] text-slate-500">+{lead.brands.length - 4}</span>}
                         </div>
                       </td>
                       <td className="td">
@@ -420,21 +383,6 @@ export default function LeadsPage(p: Props) {
                         >
                           {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
                         </select>
-                      </td>
-                      <td className="td min-w-[170px]">
-                        <select
-                          value={lead.assigned_manager_id || ''}
-                          onChange={e => p.onAssignManager(lead.id, e.target.value)}
-                          onClick={e => e.stopPropagation()}
-                          className="w-full rounded-lg border border-line bg-ink-800 px-2 py-1.5 text-[12px] text-slate-200 outline-none focus:border-indigo-500"
-                          aria-label={`Ответственный для ${lead.company_name}`}
-                        >
-                          <option value="">Не назначен{lead.sector_id ? ' · сектор без менеджера' : ''}</option>
-                          {p.managers.map(manager => <option key={manager.id} value={manager.id}>{manager.name}</option>)}
-                        </select>
-                        <div className="text-[10px] text-slate-600 mt-1">
-                          {lead.assignment_source === 'manual' ? 'Вручную' : lead.sector_id ? 'По сектору' : 'Назначьте менеджера'}
-                        </div>
                       </td>
                       <td className="td !pr-4">
                         <div className="flex items-center justify-end gap-1">
