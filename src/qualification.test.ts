@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { extractBrands, parseAiExtraction } from './pipeline'
+import { extractBrands, isExcludedDomain, parseAiExtraction } from './pipeline'
 
 const address = 'Руза, ул. Лесная, 4'
 function check(industry: string, branch = address) {
@@ -21,4 +21,8 @@ test('бренд требует дословной цитаты об ассор�
   assert.deepEqual(extractBrands('Каталог оборудования. Медицинский газ в наличии', ['ГАЗ']), [])
   const quote = 'Бренд: ГАЗ'
   assert.deepEqual(extractBrands(quote, ['ГАЗ']), [{ brand: 'ГАЗ', quote }])
+})
+test('каталоги компаний не проходят как официальные сайты', () => {
+  assert.equal(isExcludedDomain('by.minsk.by'), true)
+  assert.equal(isExcludedDomain('service-ekb.ru'), false)
 })
