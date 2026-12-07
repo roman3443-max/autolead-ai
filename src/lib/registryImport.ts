@@ -15,6 +15,7 @@ export interface RegistryInputRecord {
   longitude?: unknown
   source_url?: unknown
   source_updated_at?: unknown
+  metadata?: unknown
 }
 
 export interface PreparedRegistryRecord {
@@ -37,6 +38,7 @@ export interface PreparedRegistryRecord {
   longitude?: number
   source_url: string
   source_updated_at?: string
+  metadata: Record<string, unknown>
 }
 
 function stableId(prefix: string, value: string): string {
@@ -50,6 +52,13 @@ function cleanText(value: unknown, max: number): string {
 function normalizeOkved(value: unknown): string[] {
   const values = Array.isArray(value) ? value : String(value || '').split(/[;,|]/)
   return [...new Set(values.map(item => String(item).trim()).filter(item => /^\d{2}(?:\.\d{1,2}){0,2}$/.test(item)))].slice(0, 30)
+}
+
+function normalizeMetadata(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const serialized = JSON.stringify(value)
+  if (serialized.length > 20_000) throw new Error('Метаданные записи превышают 20 КБ')
+  return JSON.parse(serialized)
 }
 
 export function prepareRegistryRecord(providerValue: unknown, raw: RegistryInputRecord): PreparedRegistryRecord {
@@ -78,12 +87,13 @@ export function prepareRegistryRecord(providerValue: unknown, raw: RegistryInput
   const source_url = cleanText(raw.source_url, 1000)
   const source_updated_at = raw.source_updated_at ? new Date(String(raw.source_updated_at)).toISOString() : undefined
   const okved = normalizeOkved(raw.okved)
+  const metadata = normalizeMetadata(raw.metadata)
   const organizationIdentity = inn || `${provider}:${external_id}`
   const organization_id = stableId('org', organizationIdentity)
   const locationIdentity = `${organization_id}|${provider}|${external_id}|${normalizeIdentityText(address)}|${normalizeIdentityText(city)}`
   const location_id = stableId('loc', locationIdentity)
   const source_record_id = stableId('src', `${provider}:${external_id}`)
-  const canonical = { provider, external_id, company_name, normalized_name, inn, ogrn, okved, city, address, phone, domain, latitude, longitude, source_url, source_updated_at }
+  const canonical = { provider, external_id, company_name, normalized_name, inn, ogrn, okved, city, address, phone, domain, latitude, longitude, source_url, source_updated_at, metadata }
   const content_hash = createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
   return { ...canonical, organization_id, location_id, source_record_id, content_hash }
 }

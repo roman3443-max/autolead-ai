@@ -595,7 +595,7 @@ export const db = {
         const organization = {
           id: record.organization_id, inn: record.inn || undefined, ogrn: record.ogrn || undefined,
           legal_name: record.company_name, normalized_name: record.normalized_name,
-          status: 'unknown', okved: record.okved,
+          status: 'unknown', okved: record.okved, ...record.metadata,
         }
         const orgIndex = organizations.findIndex((item: any) => item.id === record.organization_id)
         if (orgIndex >= 0) organizations[orgIndex] = { ...organizations[orgIndex], ...organization }
@@ -621,7 +621,7 @@ export const db = {
         const source = {
           id: record.source_record_id, provider: record.provider, external_id: record.external_id,
           organization_id: record.organization_id, location_id: record.location_id,
-          content_hash: record.content_hash, source_url: record.source_url,
+          content_hash: record.content_hash, source_url: record.source_url, metadata: record.metadata,
           source_updated_at: record.source_updated_at, last_seen_at: new Date().toISOString(),
           first_seen_at: sourceIndex >= 0 ? sources[sourceIndex].first_seen_at : new Date().toISOString(),
         }
@@ -636,7 +636,7 @@ export const db = {
         `INSERT INTO organizations (id, inn, ogrn, legal_name, normalized_name, status, data)
          VALUES ($1,$2,$3,$4,$5,'unknown',$6)
          ON CONFLICT (id) DO UPDATE SET inn=$2, ogrn=$3, legal_name=$4, normalized_name=$5, updated_at=NOW(), data=$6`,
-        [record.organization_id, record.inn || null, record.ogrn || null, record.company_name, record.normalized_name, JSON.stringify({ okved: record.okved })]
+        [record.organization_id, record.inn || null, record.ogrn || null, record.company_name, record.normalized_name, JSON.stringify({ okved: record.okved, ...record.metadata })]
       )
       await exec!(
         `INSERT INTO lead_locations (id, organization_id, city, address, latitude, longitude, verification_status, data)
@@ -652,7 +652,7 @@ export const db = {
          ON CONFLICT (provider, external_id) DO UPDATE SET organization_id=$4, location_id=$5, content_hash=$6,
            source_updated_at=$7, last_seen_at=NOW(), data=$8`,
         [record.source_record_id, record.provider, record.external_id, record.organization_id, record.location_id,
-          record.content_hash, record.source_updated_at || null, JSON.stringify({ source_url: record.source_url })]
+          record.content_hash, record.source_updated_at || null, JSON.stringify({ source_url: record.source_url, metadata: record.metadata })]
       )
       if (!previous[0]) return 'created'
       return previous[0].content_hash === record.content_hash ? 'unchanged' : 'updated'
