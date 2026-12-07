@@ -45,6 +45,7 @@ interface PipelineOptions {
   useAI?: boolean
   useGeocode?: boolean
   supplierCatalog?: SupplierCatalog
+  industry?: string
 }
 
 const DEFAULT_SCORING: ScoringConfig = {
@@ -152,7 +153,9 @@ const EXCLUDED_DOMAINS = [
   'avito.ru', 'tiu.ru', 'pulscen.ru', 'flamp.ru', 'yell.ru', 'zoon.ru',
   'asktel.ru', 'spravker.ru', 'help-tel.ru', 'orgs.biz', 'feech.org', 'yp.ru',
   'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
-  'list-org.com', 'rusprofile.ru', 'sbis.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
+  'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
+  'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
+  'focus.kontur.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
 ]
@@ -173,6 +176,12 @@ interface LeadData {
   company_name: string
   domain: string
   city: string
+  industry?: string
+  source_type?: 'web'
+  source_name?: string
+  source_provider?: string
+  source_url?: string
+  ai_status?: 'success' | 'fallback' | 'disabled'
   address?: string
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim'
@@ -540,6 +549,12 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         company_name: company.company_name,
         domain: company.domain,
         city,
+        industry: String(options?.industry || ''),
+        source_type: 'web',
+        source_name: 'Tavily',
+        source_provider: 'Tavily',
+        source_url: company.url,
+        ai_status: useAI ? (ai ? 'success' : 'fallback') : 'disabled',
         address,
         coordinates: geocoding ? { lat: geocoding.lat, lng: geocoding.lng } : undefined,
         coordinate_source: geocoding?.source,
@@ -633,7 +648,7 @@ export async function runPipeline(
   onProgress?.('search', companies.length, limit)
   if (companies.length === 0) return []
 
-  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), options)
+  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), { ...options, industry })
   if (companies.length > 0 && leads.length === 0) {
     throw new Error(`Найдено компаний: ${companies.length}, но ни один сайт не удалось прочитать. Проверьте доступность сайтов и состояние Firecrawl, затем повторите поиск.`)
   }
