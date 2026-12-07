@@ -8,6 +8,7 @@ import { createRateLimiter } from './src/lib/rateLimit.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
 import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
+import { prepareRegistryRecord } from './src/lib/registryImport.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -303,6 +304,62 @@ app.post('/api/leads/import', async (req, res) => {
     res.status(500).json({ error: 'Не удалось обработать файл импорта' })
   }
 })
+
+// ---------- registry ingestion (admin) ----------
+app.post('/api/registry/import', requireAdmin, async (req, res) => {
+  const provider = String(req.body?.provider || '').trim().toLowerCase()
+  const records = req.body?.records
+  const dryRun = req.body?.dryRun === true
+  if (!Array.isArray(records) || records.length === 0) return res.status(400).json({ error: 'Нет записей для импорта' })
+  if (records.length > 1000) return res.status(400).json({ error: 'За один запуск можно обработать не более 1000 записей' })
+  const run = {
+    id: `registry_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    provider,
+    status: 'running',
+    dry_run: dryRun,
+    started_at: new Date().toISOString(),
+    total: records.length,
+    valid: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    invalid: 0,
+    errors: [] as { row: number; external_id?: string; error: string }[],
+  }
+  try {
+    for (const [index, raw] of records.entries()) {
+      try {
+        const prepared = prepareRegistryRecord(provider, raw || {})
+        run.valid++
+        if (dryRun) {
+          continue
+        }
+        const outcome = await db.registry.upsert(prepared)
+        run[outcome]++
+      } catch (error: any) {
+        run.invalid++
+        if (run.errors.length < 50) {
+          run.errors.push({ row: index + 1, external_id: String(raw?.external_id || '').slice(0, 200) || undefined, error: String(error?.message || error) })
+        }
+      }
+    }
+    run.status = run.invalid === records.length ? 'error' : 'done'
+    Object.assign(run, { finished_at: new Date().toISOString() })
+    await db.registry.saveRun(run)
+    res.status(run.status === 'error' ? 422 : 200).json(run)
+  } catch (error) {
+    console.error('❌ Ошибка загрузки реестра:', error)
+    Object.assign(run, { status: 'error', finished_at: new Date().toISOString(), fatal_error: 'Не удалось сохранить данные реестра' })
+    await db.registry.saveRun(run).catch(() => {})
+    res.status(500).json(run)
+  }
+})
+
+app.get('/api/registry/import-runs', requireAdmin, async (req, res) => {
+  const limit = Number.parseInt(String(req.query.limit || '20'), 10)
+  res.json(await db.registry.listRuns(limit))
+})
+
 app.post('/api/leads/:id/follow-up', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })

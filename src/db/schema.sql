@@ -116,3 +116,29 @@ CREATE INDEX IF NOT EXISTS idx_evidence_lead ON evidence_records(lead_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_org ON evidence_records(organization_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_location ON evidence_records(location_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_provider_external ON evidence_records(provider, external_id, fact_type) WHERE external_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS source_records (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+  location_id TEXT REFERENCES lead_locations(id) ON DELETE SET NULL,
+  content_hash TEXT NOT NULL,
+  first_seen_at TIMESTAMPTZ DEFAULT now(),
+  last_seen_at TIMESTAMPTZ DEFAULT now(),
+  source_updated_at TIMESTAMPTZ,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  UNIQUE(provider, external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_source_records_org ON source_records(organization_id);
+CREATE INDEX IF NOT EXISTS idx_source_records_location ON source_records(location_id);
+
+CREATE TABLE IF NOT EXISTS registry_import_runs (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at TIMESTAMPTZ DEFAULT now(),
+  finished_at TIMESTAMPTZ,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS idx_registry_runs_provider ON registry_import_runs(provider, started_at);

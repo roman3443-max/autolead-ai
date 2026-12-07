@@ -4,6 +4,8 @@
 
 Согласованная архитектура поиска для рынка автозапчастей описана в [docs/LEAD_DISCOVERY_ARCHITECTURE.md](docs/LEAD_DISCOVERY_ARCHITECTURE.md), этапы реализации и критерии приёмки — в [docs/IMPLEMENTATION_ROADMAP.md](docs/IMPLEMENTATION_ROADMAP.md).
 
+Административный endpoint `POST /api/registry/import` принимает до 1000 нормализованных записей одного источника за запуск. Обязательные поля запроса: `provider`, массив `records`, а в каждой записи — устойчивый `external_id` и `company_name`. Повторная загрузка той же записи обновляет `last_seen_at`, но не создаёт новую компанию; изменения определяются по хешу содержимого. История запусков доступна через `GET /api/registry/import-runs`.
+
 ## Локальный запуск
 
 Требуется Node.js 20 или новее.

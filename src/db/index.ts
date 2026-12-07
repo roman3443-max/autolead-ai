@@ -2,6 +2,7 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import type { PreparedRegistryRecord } from '../lib/registryImport.ts'
 
 // Загружаем .env независимо от точки входа (скрипты, тесты, сервер)
 const envPath = path.join(process.cwd(), '.env')
@@ -584,6 +585,99 @@ export const db = {
       }
       const rows = await exec!('DELETE FROM sectors WHERE id = $1 RETURNING id', [id])
       return rows.length > 0
+    },
+  },
+
+  registry: {
+    async upsert(record: PreparedRegistryRecord): Promise<'created' | 'updated' | 'unchanged'> {
+      if (mode === 'json') {
+        const organizations = jsonStore.read('organizations.json', [])
+        const organization = {
+          id: record.organization_id, inn: record.inn || undefined, ogrn: record.ogrn || undefined,
+          legal_name: record.company_name, normalized_name: record.normalized_name,
+          status: 'unknown', okved: record.okved,
+        }
+        const orgIndex = organizations.findIndex((item: any) => item.id === record.organization_id)
+        if (orgIndex >= 0) organizations[orgIndex] = { ...organizations[orgIndex], ...organization }
+        else organizations.push(organization)
+        jsonStore.write('organizations.json', organizations)
+
+        const locations = jsonStore.read('lead_locations.json', [])
+        const location = {
+          id: record.location_id, organization_id: record.organization_id,
+          city: record.city, address: record.address,
+          coordinates: record.latitude === undefined ? undefined : { lat: record.latitude, lng: record.longitude },
+          verification_status: record.address ? 'verified' : 'unknown',
+          phone: record.phone, domain: record.domain,
+        }
+        const locationIndex = locations.findIndex((item: any) => item.id === record.location_id)
+        if (locationIndex >= 0) locations[locationIndex] = { ...locations[locationIndex], ...location }
+        else locations.push(location)
+        jsonStore.write('lead_locations.json', locations)
+
+        const sources = jsonStore.read('source_records.json', [])
+        const sourceIndex = sources.findIndex((item: any) => item.provider === record.provider && item.external_id === record.external_id)
+        const previousHash = sourceIndex >= 0 ? sources[sourceIndex].content_hash : ''
+        const source = {
+          id: record.source_record_id, provider: record.provider, external_id: record.external_id,
+          organization_id: record.organization_id, location_id: record.location_id,
+          content_hash: record.content_hash, source_url: record.source_url,
+          source_updated_at: record.source_updated_at, last_seen_at: new Date().toISOString(),
+          first_seen_at: sourceIndex >= 0 ? sources[sourceIndex].first_seen_at : new Date().toISOString(),
+        }
+        if (sourceIndex >= 0) sources[sourceIndex] = { ...sources[sourceIndex], ...source }
+        else sources.push(source)
+        jsonStore.write('source_records.json', sources)
+        return sourceIndex < 0 ? 'created' : previousHash === record.content_hash ? 'unchanged' : 'updated'
+      }
+
+      const previous = await exec!('SELECT content_hash FROM source_records WHERE provider = $1 AND external_id = $2', [record.provider, record.external_id])
+      await exec!(
+        `INSERT INTO organizations (id, inn, ogrn, legal_name, normalized_name, status, data)
+         VALUES ($1,$2,$3,$4,$5,'unknown',$6)
+         ON CONFLICT (id) DO UPDATE SET inn=$2, ogrn=$3, legal_name=$4, normalized_name=$5, updated_at=NOW(), data=$6`,
+        [record.organization_id, record.inn || null, record.ogrn || null, record.company_name, record.normalized_name, JSON.stringify({ okved: record.okved })]
+      )
+      await exec!(
+        `INSERT INTO lead_locations (id, organization_id, city, address, latitude, longitude, verification_status, data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO UPDATE SET city=$3, address=$4, latitude=$5, longitude=$6, verification_status=$7, updated_at=NOW(), data=$8`,
+        [record.location_id, record.organization_id, record.city || null, record.address || null,
+          record.latitude ?? null, record.longitude ?? null, record.address ? 'verified' : 'unknown',
+          JSON.stringify({ phone: record.phone, domain: record.domain })]
+      )
+      await exec!(
+        `INSERT INTO source_records (id, provider, external_id, organization_id, location_id, content_hash, source_updated_at, data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (provider, external_id) DO UPDATE SET organization_id=$4, location_id=$5, content_hash=$6,
+           source_updated_at=$7, last_seen_at=NOW(), data=$8`,
+        [record.source_record_id, record.provider, record.external_id, record.organization_id, record.location_id,
+          record.content_hash, record.source_updated_at || null, JSON.stringify({ source_url: record.source_url })]
+      )
+      if (!previous[0]) return 'created'
+      return previous[0].content_hash === record.content_hash ? 'unchanged' : 'updated'
+    },
+    async saveRun(run: any): Promise<void> {
+      if (mode === 'json') {
+        const runs = jsonStore.read('registry_import_runs.json', [])
+        const index = runs.findIndex((item: any) => item.id === run.id)
+        if (index >= 0) runs[index] = { ...runs[index], ...run }
+        else runs.push(run)
+        jsonStore.write('registry_import_runs.json', runs.slice(-200))
+        return
+      }
+      await exec!(
+        `INSERT INTO registry_import_runs (id, provider, status, started_at, finished_at, data)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (id) DO UPDATE SET status=$3, finished_at=$5, data=$6`,
+        [run.id, run.provider, run.status, run.started_at || new Date(), run.finished_at || null, JSON.stringify(run)]
+      )
+    },
+    async listRuns(limit = 20): Promise<any[]> {
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+      if (mode === 'json') return jsonStore.read('registry_import_runs.json', []).slice(-safeLimit).reverse()
+      const rows = await exec!('SELECT data FROM registry_import_runs ORDER BY started_at DESC LIMIT $1', [safeLimit])
+      return rows.map(row => row.data)
     },
   },
 
