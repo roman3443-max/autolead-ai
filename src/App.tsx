@@ -307,7 +307,7 @@ export default function App() {
     city: scoringCfg?.searchDefaults?.city || 'Екатеринбург',
     industry: scoringCfg?.searchDefaults?.industry || 'автозапчасти',
     limit: scoringCfg?.searchDefaults?.limit || 5,
-    scoring: null, use_ai: true, use_geocode: true,
+    scoring: null, use_ai: true, use_geocode: true, sources: ['registry', 'osm', 'web'],
   })
 
   const handleSaveTask = async () => {
@@ -320,6 +320,7 @@ export default function App() {
           name: taskForm.name, city: taskForm.city, industry: taskForm.industry,
           limit: taskForm.limit, scoring: taskForm.scoring || null,
           use_ai: taskForm.use_ai !== false, use_geocode: taskForm.use_geocode !== false,
+          sources: taskForm.sources || ['web'],
         })
       })
       const data = await res.json().catch(() => ({}))
@@ -438,7 +439,7 @@ export default function App() {
 
   const beginLeadEdit = (lead: Lead) => {
     setLeadEditDraft({
-      company_name: lead.company_name || '', domain: lead.domain || '', city: lead.city || '',
+      company_name: lead.company_name || '', inn: lead.inn || '', domain: lead.domain || '', city: lead.city || '',
       industry: lead.industry || '', address: lead.address || '', phone: lead.phone || '',
       emails: (lead.lpr_emails || []).join('; '), brands: (lead.brands || []).join('; '),
       lprName: lead.lpr?.[0]?.name || '', lprPosition: lead.lpr?.[0]?.position || '',
@@ -471,7 +472,7 @@ export default function App() {
       const res = await apiFetch(`${API_URL}/api/leads/${selectedLead.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          company_name, domain: String(leadEditDraft.domain || '').trim(),
+          company_name, inn: String(leadEditDraft.inn || '').trim(), domain: String(leadEditDraft.domain || '').trim(),
           city: String(leadEditDraft.city || '').trim(), industry: String(leadEditDraft.industry || '').trim(),
           address: String(leadEditDraft.address || '').trim(), phone: String(leadEditDraft.phone || '').trim(),
           lpr, lpr_emails: emails, email_source: emailSource, brands,
@@ -844,7 +845,7 @@ export default function App() {
                 <div className="card !bg-ink-800/60 p-4 space-y-3">
                   <div className="grid sm:grid-cols-2 gap-3">
                     {([
-                      ['company_name', 'Компания'], ['domain', 'Сайт или домен'], ['city', 'Город'],
+                      ['company_name', 'Компания'], ['inn', 'ИНН'], ['domain', 'Сайт или домен'], ['city', 'Город'],
                       ['industry', 'Вид деятельности'], ['address', 'Адрес'], ['phone', 'Телефон'],
                       ['lprName', 'Контактное лицо / ЛПР'], ['lprPosition', 'Должность'],
                     ] as [string, string][]).map(([key, label]) => (
@@ -1198,6 +1199,18 @@ export default function App() {
             </div>
 
             <div className="flex gap-6 flex-wrap">
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || []).includes('registry')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'registry'])] : (taskForm.sources || []).filter((source: string) => source !== 'registry') })} />
+                Реестр МСП ФНС
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || ['web']).includes('web')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'web'])] : (taskForm.sources || []).filter((source: string) => source !== 'web') })} />
+                Поиск сайтов
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || []).includes('osm')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'osm'])] : (taskForm.sources || []).filter((source: string) => source !== 'osm') })} />
+                Точки OpenStreetMap
+              </label>
               <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
                 <input type="checkbox" checked={taskForm.use_ai !== false} onChange={e => setTaskForm({ ...taskForm, use_ai: e.target.checked })} />
                 AI-обогащение (Gemini)

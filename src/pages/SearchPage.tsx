@@ -68,6 +68,7 @@ export default function SearchPage(p: Props) {
                   {task.scoring ? 'Индивидуальные веса скоринга' : 'Скоринг по глобальному конфигу'}
                   {task.use_ai === false ? ' · без AI' : ''}
                   {task.use_geocode === false ? ' · без геокодинга' : ''}
+                  {' · '}{(task.sources || ['web']).map(source => source === 'registry' ? 'Реестр МСП' : source === 'osm' ? 'OSM' : 'Сайты').join(' + ')}
                 </div>
 
                 {task.last_run && (
@@ -81,6 +82,12 @@ export default function SearchPage(p: Props) {
                       <div className="flex items-start gap-1.5 mt-1.5 text-rose-300">
                         <AlertCircle size={12} className="mt-0.5 shrink-0" />
                         <span className="leading-snug">{task.last_error}</span>
+                      </div>
+                    )}
+                    {task.status === 'done' && (task.leads_found ?? 0) === 0 && !task.last_error && (
+                      <div className="flex items-start gap-1.5 mt-1.5 text-amber-200">
+                        <AlertCircle size={12} className="mt-0.5 shrink-0" />
+                        <span className="leading-snug">Подходящие компании не найдены. Уточните город или отрасль и запустите поиск повторно.</span>
                       </div>
                     )}
                   </div>

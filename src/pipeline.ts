@@ -151,14 +151,20 @@ ${rows}
 const EXCLUDED_DOMAINS = [
   'avito.ru', 'tiu.ru', 'pulscen.ru', 'flamp.ru', 'yell.ru', 'zoon.ru',
   'asktel.ru', 'spravker.ru', 'help-tel.ru', 'orgs.biz', 'feech.org', 'yp.ru',
+  'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
 ]
 
-function isExcludedDomain(hostname: string): boolean {
+export function isExcludedDomain(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, '')
   return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
+}
+
+export function searchCandidateLimit(limit: number): number {
+  const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit) || 1))
+  return Math.min(20, Math.max(safeLimit * 3, safeLimit + 5))
 }
 
 // Email-паттерны не генерируем: сохраняем только адреса, найденные в источнике.
@@ -433,12 +439,20 @@ export function rescoreLead(lead: any, overrides?: Partial<ScoringConfig> | null
 export async function searchCompanies(city: string, industry: string, limit: number = 10) {
   console.log(`🔍 Поиск компаний: ${city}, ${industry}`)
 
-  const query = `${industry} ${city} компания оптом официальный сайт`
+  // Не добавляем «оптом»: это уводит выдачу к конкурентам и поставщикам,
+  // хотя менеджер часто ищет именно потенциальных покупателей.
+  const query = `${industry} ${city} официальный сайт организации`
+  const shortQuery = `${industry} ${city} компании адрес`
+  const candidateLimit = searchCandidateLimit(limit)
   let lastError: any = null
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const response = await tvly.search(query, { searchDepth: 'basic', maxResults: limit })
+      const response = await tvly.search(attempt === 1 ? query : shortQuery, {
+        searchDepth: 'basic',
+        maxResults: candidateLimit,
+        timeout: 25
+      })
       const raw = response.results || []
       const filtered = raw.filter((result: any) => {
         try {
@@ -449,7 +463,7 @@ export async function searchCompanies(city: string, industry: string, limit: num
       const excludedCount = raw.length - filtered.length
       if (excludedCount > 0) console.log(`🧹 Отфильтровано агрегаторов/мусора: ${excludedCount}`)
 
-      const companies = filtered.map((result: any) => ({
+      const companies = filtered.slice(0, limit).map((result: any) => ({
         company_name: result.title || 'Неизвестная компания',
         domain: new URL(result.url).hostname.replace(/^www\./, ''),
         url: result.url,
@@ -621,8 +635,7 @@ export async function runPipeline(
 
   const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), options)
   if (companies.length > 0 && leads.length === 0) {
-    // Компании нашлись, но ни один сайт не спарсился — почти всегда это проблема Firecrawl
-    throw new Error(`Firecrawl: найдено ${companies.length} компаний, но ни один сайт не удалось спарсить. Проверьте FIRECRAWL_API_KEY и баланс кредитов.`)
+    throw new Error(`Найдено компаний: ${companies.length}, но ни один сайт не удалось прочитать. Проверьте доступность сайтов и состояние Firecrawl, затем повторите поиск.`)
   }
   saveGeocodeCache()
   console.log('✅ Пайплайн завершен!')
