@@ -103,6 +103,18 @@ export async function initDb(): Promise<'pg' | 'json'> {
 
 export function dbMode() { return mode }
 
+// Lightweight connectivity probe for readiness checks. It must never throw:
+// readiness is an operational signal and must not terminate the web process.
+export async function ping(): Promise<boolean> {
+  if (mode !== 'pg' || !exec) return false
+  try {
+    await exec('SELECT 1')
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function closeDb() {
   if (pgPool) await pgPool.end().catch(() => {})
   if (pgClient) await pgClient.end().catch(() => {})
