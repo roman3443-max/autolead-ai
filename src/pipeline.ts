@@ -151,7 +151,7 @@ ${rows}
 const EXCLUDED_DOMAINS = [
   'avito.ru', 'tiu.ru', 'pulscen.ru', 'flamp.ru', 'yell.ru', 'zoon.ru',
   'asktel.ru', 'spravker.ru', 'help-tel.ru', 'orgs.biz', 'feech.org', 'yp.ru',
-  'by.minsk.by',
+  'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
