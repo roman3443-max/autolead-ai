@@ -2,7 +2,7 @@ import express from 'express'
 import cors from 'cors'
 import path from 'path'
 import { runPipeline, generateKP, rescoreLead, loadSearchDefaults, loadCatalog, matchCatalogItems, getCoordinates } from './src/pipeline.ts'
-import { db, initDb, closeDb, dbMode } from './src/db/index.ts'
+import { db, initDb, closeDb, dbMode, ping } from './src/db/index.ts'
 import { authMiddleware, loginHandler, requireAdmin, assertAuthConfig } from './src/auth.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
@@ -118,7 +118,7 @@ app.get('/api/health', (req, res) => {
 
 // Public readiness exposes only boolean health flags, never key values.
 app.get('/api/ready', async (_req, res) => {
-  const databaseReady = await db.ping().catch(() => false)
+  const databaseReady = await ping().catch(() => false)
   const integrations = {
     tavily: Boolean(process.env.TAVILY_API_KEY),
     firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
