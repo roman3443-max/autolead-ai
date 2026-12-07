@@ -162,6 +162,11 @@ export function isExcludedDomain(hostname: string): boolean {
   return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
 }
 
+export function searchCandidateLimit(limit: number): number {
+  const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit) || 1))
+  return Math.min(20, Math.max(safeLimit * 3, safeLimit + 5))
+}
+
 // Email-паттерны не генерируем: сохраняем только адреса, найденные в источнике.
 
 interface LeadData {
@@ -593,6 +598,7 @@ export async function searchCompanies(city: string, industry: string, limit: num
   // хотя менеджер часто ищет именно потенциальных покупателей.
   const query = `${industry} ${city} официальный сайт организации`
   const shortQuery = `${industry} ${city} компании адрес`
+  const candidateLimit = searchCandidateLimit(limit)
   let lastError: any = null
 
   // Tavily SDK по умолчанию ждёт до 60 секунд. Ограничиваем одну попытку,
@@ -601,7 +607,7 @@ export async function searchCompanies(city: string, industry: string, limit: num
     try {
       const response = await tvly.search(attempt === 1 ? query : shortQuery, {
         searchDepth: 'basic',
-        maxResults: limit,
+        maxResults: candidateLimit,
         timeout: 25
       })
       const raw = response.results || []
@@ -614,7 +620,7 @@ export async function searchCompanies(city: string, industry: string, limit: num
       const excludedCount = raw.length - filtered.length
       if (excludedCount > 0) console.log(`🧹 Отфильтровано агрегаторов/мусора: ${excludedCount}`)
 
-      const companies = filtered.map((result: any) => ({
+      const companies = filtered.slice(0, limit).map((result: any) => ({
         company_name: result.title || 'Неизвестная компания',
         domain: new URL(result.url).hostname.replace(/^www\./, ''),
         url: result.url,
