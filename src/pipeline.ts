@@ -151,12 +151,13 @@ ${rows}
 const EXCLUDED_DOMAINS = [
   'avito.ru', 'tiu.ru', 'pulscen.ru', 'flamp.ru', 'yell.ru', 'zoon.ru',
   'asktel.ru', 'spravker.ru', 'help-tel.ru', 'orgs.biz', 'feech.org', 'yp.ru',
+  'by.minsk.by',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
 ]
 
-function isExcludedDomain(hostname: string): boolean {
+export function isExcludedDomain(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, '')
   return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
 }
@@ -916,8 +917,7 @@ export async function runPipeline(
 
   const leads = await enrichCompanyData(companies, city, industry, (p, t) => onProgress?.('enrich', p, t), options)
   if (companies.length > 0 && leads.length === 0) {
-    // Компании нашлись, но ни один сайт не спарсился — почти всегда это проблема Firecrawl
-    throw new Error(`Firecrawl: найдено ${companies.length} компаний, но ни один сайт не удалось спарсить. Проверьте FIRECRAWL_API_KEY и баланс кредитов.`)
+    throw new Error(`Найдено компаний: ${companies.length}, но ни один сайт не удалось прочитать. Проверьте доступность сайтов и состояние Firecrawl, затем повторите поиск.`)
   }
   saveGeocodeCache()
   console.log('✅ Пайплайн завершен!')
