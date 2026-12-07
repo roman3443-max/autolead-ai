@@ -155,7 +155,8 @@ const EXCLUDED_DOMAINS = [
   'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
   'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
-  'focus.kontur.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
+  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz',
+  '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
 ]
@@ -163,6 +164,12 @@ const EXCLUDED_DOMAINS = [
 export function isExcludedDomain(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, '')
   return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
+}
+
+export function isLikelyDirectoryResult(hostname: string, title = '', snippet = ''): boolean {
+  if (isExcludedDomain(hostname)) return true
+  const text = `${title} ${snippet}`.toLowerCase().replace(/\s+/g, ' ')
+  return /реквизиты.{0,80}(выписк|егрюл)|телефон.{0,30}адрес.{0,30}контакт.{0,80}(отзыв|ваканси)|карточка компании.{0,80}(инн|огрн)/i.test(text)
 }
 
 export function searchCandidateLimit(limit: number): number {
@@ -466,7 +473,7 @@ export async function searchCompanies(city: string, industry: string, limit: num
       const filtered = raw.filter((result: any) => {
         try {
           const host = new URL(result.url).hostname.toLowerCase()
-          return !isExcludedDomain(host)
+          return !isLikelyDirectoryResult(host, String(result.title || ''), String(result.content || ''))
         } catch { return false }
       })
       const excludedCount = raw.length - filtered.length
