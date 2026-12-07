@@ -118,7 +118,7 @@ app.get('/api/health', (req, res) => {
 
 // Public readiness exposes only boolean health flags, never key values.
 app.get('/api/ready', async (_req, res) => {
-  const databaseReady = await db.ping()
+  const databaseReady = await db.ping().catch(() => false)
   const integrations = {
     tavily: Boolean(process.env.TAVILY_API_KEY),
     firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
