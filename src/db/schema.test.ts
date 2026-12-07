@@ -15,15 +15,17 @@ test('canonical company, outlet and evidence schema initializes in PostgreSQL-co
     assert.equal(dbMode(), 'pg')
     const record = prepareRegistryRecord('msp', {
       external_id: 'schema-record-1', company_name: 'ООО Авто Тест', inn: '7707083893',
-      city: 'Москва', address: 'ул. Ленина, 1',
+      city: 'Москва', address: 'ул. Ленина, 1', okved: ['45.20'],
     })
     assert.equal(await db.registry.upsert(record), 'created')
     assert.equal(await db.registry.upsert(record), 'unchanged')
     const changed = prepareRegistryRecord('msp', {
       external_id: 'schema-record-1', company_name: 'ООО Авто Тест', inn: '7707083893',
-      city: 'Москва', address: 'ул. Ленина, 2',
+      city: 'Москва', address: 'ул. Ленина, 2', okved: ['45.20'],
     })
     assert.equal(await db.registry.upsert(changed), 'updated')
+    const candidates = await db.registry.searchCandidates('Москва', ['45.20'], 10)
+    assert.equal(candidates.length, 1)
   } finally {
     await closeDb()
   }

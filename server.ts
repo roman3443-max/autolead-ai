@@ -9,6 +9,8 @@ import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
 import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
 import { prepareRegistryRecord } from './src/lib/registryImport.ts'
+import { inferAutomotiveOkved, registryCandidateToLead } from './src/lib/registrySearch.ts'
+import { searchOsmAutomotive } from './src/lib/osmAdapter.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -1146,9 +1148,49 @@ async function launchPipelineJob(params: {
         tiers: { ...(globalScoring.tiers || {}), ...(taskScoring.tiers || {}) },
         businessSizeScores: { ...(globalScoring.businessSizeScores || {}), ...(taskScoring.businessSizeScores || {}) },
       }
-      const newLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
-        void updateJob(jobId, { stage, processed, total: Math.max(total, 1), message: stageText[stage] || stage })
-      }, { ...options, scoring, supplierCatalog })
+      const enabledSources: string[] = Array.isArray(options?.sources) && options.sources.length ? options.sources : ['web']
+      const newLeads: any[] = []
+      if (enabledSources.includes('registry')) {
+        const okved = inferAutomotiveOkved(industry)
+        if (okved.length) {
+          await updateJob(jobId, { stage: 'search', message: 'Поиск в реестре МСП...' })
+          const registryCandidates = await db.registry.searchCandidates(city, okved, safeLimit)
+          for (const candidate of registryCandidates) {
+            newLeads.push(rescoreLead(registryCandidateToLead(candidate, city, industry), scoring, supplierCatalog))
+          }
+        }
+      }
+      if (enabledSources.includes('osm')) {
+        try {
+          await updateJob(jobId, { stage: 'search', message: 'Поиск офлайн-точек в OpenStreetMap...' })
+          const osmRecords = await searchOsmAutomotive(city, AbortSignal.timeout(30_000))
+          for (const raw of osmRecords.slice(0, safeLimit)) {
+            const prepared = prepareRegistryRecord('osm', raw)
+            await db.registry.upsert(prepared)
+            const lead = registryCandidateToLead({
+              organization: { id: prepared.organization_id, legal_name: prepared.company_name, inn: '', ...prepared.metadata },
+              location: {
+                id: prepared.location_id, city: prepared.city, address: prepared.address,
+                phone: prepared.phone, domain: prepared.domain,
+                coordinates: { lat: prepared.latitude, lng: prepared.longitude },
+              },
+              source: { provider: 'osm', source_url: prepared.source_url },
+            }, city, String(prepared.metadata.industry || industry)) as any
+            lead.source_provider = 'OSM'
+            lead.source_name = 'OpenStreetMap'
+            lead.coordinate_source = 'osm'
+            newLeads.push(rescoreLead(lead, scoring, supplierCatalog))
+          }
+        } catch (error) {
+          console.error('⚠️ OSM-поиск недоступен; продолжаю с другими источниками:', error)
+        }
+      }
+      if (enabledSources.includes('web')) {
+        const webLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
+          void updateJob(jobId, { stage, processed, total: Math.max(total, 1), message: stageText[stage] || stage })
+        }, { ...options, scoring, supplierCatalog })
+        newLeads.push(...webLeads)
+      }
 
       if (newLeads.length === 0) {
         const outcome = emptyPipelineOutcome()
@@ -1176,6 +1218,10 @@ async function launchPipelineJob(params: {
         const dedupeKeys = getLeadDedupeKeys(lead)
         const identityMatch = classifyLeadIdentity(lead, identityUniverse)
         if (identityMatch.kind !== 'duplicate' && !dedupeKeys.some(key => knownLeadKeys.has(key))) {
+          if (addedCount >= safeLimit) {
+            await updateJob(jobId, { stage: 'save', processed: index + 1, total: newLeads.length, message: stageText.save })
+            continue
+          }
           if (identityMatch.kind === 'possible_duplicate') {
             possibleDuplicateCount++
             lead.qualification_status = 'needs_review'
@@ -1189,7 +1235,7 @@ async function launchPipelineJob(params: {
               identity_match_reasons: identityMatch.reasons,
             } : {}),
             ...source,
-            source_type: 'search',
+            source_type: lead.source_type || 'search',
             id: `lead_${Date.now()}_${addedCount}`,
             status: 'new',
             pdf_file: null,
@@ -1284,6 +1330,9 @@ const validateTaskBody = (body: any): { error?: string; value?: any } => {
 
   clean.use_ai = body?.use_ai !== false
   clean.use_geocode = body?.use_geocode !== false
+  const allowedSources = new Set(['web', 'registry', 'osm'])
+  clean.sources = Array.isArray(body?.sources) ? [...new Set(body.sources.map((value: any) => String(value)).filter((value: string) => allowedSources.has(value)))] : ['web']
+  if (clean.sources.length === 0) return { error: 'Выберите хотя бы один источник поиска' }
 
   if (body?.scoring) {
     const w = body.scoring.weights || {}
@@ -1346,7 +1395,8 @@ app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
     options: {
       scoring: task.scoring || null,
       useAI: task.use_ai !== false,
-      useGeocode: task.use_geocode !== false
+      useGeocode: task.use_geocode !== false,
+      sources: task.sources || ['web'],
     },
     source: { search_task_id: task.id, search_task_name: task.name },
     onStart: async (jobId) => {

@@ -83,6 +83,16 @@ CREATE TABLE IF NOT EXISTS organizations (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_inn_unique ON organizations(inn) WHERE inn IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_organizations_name ON organizations(normalized_name);
 
+CREATE TABLE IF NOT EXISTS organization_okved (
+  organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  code TEXT NOT NULL,
+  is_primary BOOLEAN DEFAULT false,
+  name TEXT,
+  PRIMARY KEY (organization_id, provider, code)
+);
+CREATE INDEX IF NOT EXISTS idx_organization_okved_code ON organization_okved(code);
+
 CREATE TABLE IF NOT EXISTS lead_locations (
   id TEXT PRIMARY KEY,
   organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,

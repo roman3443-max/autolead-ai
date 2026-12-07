@@ -638,6 +638,16 @@ export const db = {
          ON CONFLICT (id) DO UPDATE SET inn=$2, ogrn=$3, legal_name=$4, normalized_name=$5, updated_at=NOW(), data=$6`,
         [record.organization_id, record.inn || null, record.ogrn || null, record.company_name, record.normalized_name, JSON.stringify({ okved: record.okved, ...record.metadata })]
       )
+      await exec!('DELETE FROM organization_okved WHERE organization_id = $1 AND provider = $2', [record.organization_id, record.provider])
+      const okvedDetails = Array.isArray(record.metadata.okved_details) ? record.metadata.okved_details : []
+      for (const code of record.okved) {
+        const detail: any = okvedDetails.find((item: any) => item?.code === code) || {}
+        await exec!(
+          `INSERT INTO organization_okved (organization_id, provider, code, is_primary, name)
+           VALUES ($1,$2,$3,$4,$5) ON CONFLICT (organization_id, provider, code) DO UPDATE SET is_primary=$4, name=$5`,
+          [record.organization_id, record.provider, code, detail.primary === true, String(detail.name || '').slice(0, 1000) || null]
+        )
+      }
       await exec!(
         `INSERT INTO lead_locations (id, organization_id, city, address, latitude, longitude, verification_status, data)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -656,6 +666,61 @@ export const db = {
       )
       if (!previous[0]) return 'created'
       return previous[0].content_hash === record.content_hash ? 'unchanged' : 'updated'
+    },
+    async searchCandidates(city: string, okved: string[], limit = 20): Promise<any[]> {
+      const cityValue = String(city || '').trim().toLowerCase()
+      const codes = [...new Set(okved.map(code => String(code).trim()).filter(Boolean))]
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+      const matchesCode = (candidate: string) => codes.length === 0 || codes.some(code => candidate === code || candidate.startsWith(`${code}.`))
+      if (mode === 'json') {
+        const organizations = jsonStore.read('organizations.json', [])
+        const locations = jsonStore.read('lead_locations.json', [])
+        const sources = jsonStore.read('source_records.json', [])
+        const result: any[] = []
+        for (const location of locations) {
+          if (cityValue && !String(location.city || '').toLowerCase().includes(cityValue)) continue
+          const organization = organizations.find((item: any) => item.id === location.organization_id)
+          if (!organization || !(organization.okved || []).some(matchesCode)) continue
+          const source = sources.find((item: any) => item.organization_id === organization.id && item.location_id === location.id)
+          result.push({ organization, location, source })
+          if (result.length >= safeLimit) break
+        }
+        return result
+      }
+      const params: any[] = [cityValue]
+      const okvedJoin = codes.length ? 'JOIN organization_okved k ON k.organization_id = o.id' : ''
+      const okvedWhere = codes.length
+        ? `AND (${codes.map(code => {
+            params.push(code)
+            return `(k.code = $${params.length} OR k.code LIKE $${params.length} || '.%')`
+          }).join(' OR ')})`
+        : ''
+      params.push(Math.max(safeLimit, safeLimit * Math.max(1, codes.length)))
+      const rows = await exec!(
+        `SELECT o.id AS organization_id, o.inn, o.ogrn, o.legal_name, o.data AS organization_data,
+                l.id AS location_id, l.city, l.address, l.latitude, l.longitude, l.data AS location_data,
+                s.provider, s.external_id, s.data AS source_data
+         FROM organizations o
+         JOIN lead_locations l ON l.organization_id = o.id
+         JOIN source_records s ON s.organization_id = o.id AND s.location_id = l.id
+         ${okvedJoin}
+         WHERE ($1 = '' OR LOWER(COALESCE(l.city,'')) LIKE '%' || $1 || '%')
+           ${okvedWhere}
+         ORDER BY o.legal_name ASC
+         LIMIT $${params.length}`,
+        params
+      )
+      const seen = new Set<string>()
+      return rows.filter(row => {
+        const key = `${row.organization_id}|${row.location_id}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      }).slice(0, safeLimit).map(row => ({
+        organization: { id: row.organization_id, inn: row.inn, ogrn: row.ogrn, legal_name: row.legal_name, ...row.organization_data },
+        location: { id: row.location_id, city: row.city, address: row.address, coordinates: row.latitude === null ? undefined : { lat: Number(row.latitude), lng: Number(row.longitude) }, ...row.location_data },
+        source: { provider: row.provider, external_id: row.external_id, ...row.source_data },
+      }))
     },
     async saveRun(run: any): Promise<void> {
       if (mode === 'json') {

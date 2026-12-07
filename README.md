@@ -17,6 +17,8 @@ npm run import:rmsp -- --file /path/to/data-DDMMYYYY-structure-DDMMYYYY.zip
 
 Для безопасной проверки части архива используйте `--limit 10000`. Собственный перечень кодов задаётся параметром `--okved 45.20,45.31,45.32,49.41`. Полный архив очень большой, поэтому production-импорт следует запускать как отдельную служебную задачу с PostgreSQL, а не через браузерный запрос.
 
+После загрузки реестра в задаче поиска можно включить источники «Реестр МСП ФНС», «Точки OpenStreetMap» и «Поиск сайтов». OSM используется для фактических офлайн-точек, адресов, координат и публичных контактов. Endpoint Overpass настраивается переменной `OVERPASS_URL`; результаты сохраняются локально и повторно дедуплицируются. Для коммерческой нагрузки используйте выделенный или договорной Overpass-провайдер, а не рассчитывайте на публичный сервер.
+
 ## Локальный запуск
 
 Требуется Node.js 20 или новее.
@@ -32,6 +34,7 @@ ADMIN_PASSWORD=replace-with-a-unique-password-at-least-12-characters
 DATABASE_URL=postgresql://...
 TAVILY_API_KEY=
 FIRECRAWL_API_KEY=
+OVERPASS_URL=https://maps.vk.com/osm/tools/overpass/api/interpreter
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.8-flash
 ALLOWED_ORIGINS=http://localhost:5173

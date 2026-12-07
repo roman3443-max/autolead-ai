@@ -68,6 +68,7 @@ export default function SearchPage(p: Props) {
                   {task.scoring ? 'Индивидуальные веса скоринга' : 'Скоринг по глобальному конфигу'}
                   {task.use_ai === false ? ' · без AI' : ''}
                   {task.use_geocode === false ? ' · без геокодинга' : ''}
+                  {' · '}{(task.sources || ['web']).map(source => source === 'registry' ? 'Реестр МСП' : source === 'osm' ? 'OSM' : 'Сайты').join(' + ')}
                 </div>
 
                 {task.last_run && (

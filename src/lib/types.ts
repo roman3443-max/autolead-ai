@@ -63,7 +63,7 @@ export interface Lead {
   city: string
   address?: string
   industry?: string
-  source_provider?: 'Tavily' | 'Firecrawl'
+  source_provider?: 'Tavily' | 'Firecrawl' | 'FNS_RMSP' | 'OSM'
   source_url?: string
   source_title?: string
   source_snippet?: string
@@ -79,10 +79,10 @@ export interface Lead {
   customer_role?: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
   customer_role_evidence?: string
   phone?: string
-  source_type?: 'import' | 'search'
+  source_type?: 'import' | 'search' | 'registry'
   source_name?: string
   coordinates?: { lat: number; lng: number }
-  coordinate_source?: 'nominatim' | 'import'
+  coordinate_source?: 'nominatim' | 'import' | 'osm'
   lpr: Lpr[]
   lpr_emails: string[]
   email_source?: 'website' | 'import' | 'manual' | 'none'
@@ -125,6 +125,7 @@ export interface SearchTask {
   scoring?: { weights: Record<string, number> } | null
   use_ai?: boolean
   use_geocode?: boolean
+  sources?: ('web' | 'registry' | 'osm')[]
   status: 'draft' | 'running' | 'done' | 'error'
   last_run?: string | null
   leads_found?: number

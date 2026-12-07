@@ -1,0 +1,87 @@
+import type { RegistryInputRecord } from './registryImport.ts'
+
+export interface OverpassElement {
+  type: 'node' | 'way' | 'relation'
+  id: number
+  lat?: number
+  lon?: number
+  center?: { lat: number; lon: number }
+  tags?: Record<string, string>
+}
+
+function escapeOverpass(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+export function buildAutomotiveOverpassQuery(city: string): string {
+  const safeCity = escapeOverpass(String(city || '').trim())
+  if (safeCity.length < 2 || safeCity.length > 120) throw new Error('Некорректный город для поиска OSM')
+  return `[out:json][timeout:25];
+area["name"="${safeCity}"]["boundary"="administrative"]->.searchArea;
+(
+  nwr["shop"~"^(car_repair|car_parts|tyres)$"](area.searchArea);
+  nwr["craft"="car_repair"](area.searchArea);
+  nwr["service:vehicle:truck_repair"="yes"](area.searchArea);
+  nwr["wholesale"="car_parts"](area.searchArea);
+);
+out center tags;`
+}
+
+function addressFromTags(tags: Record<string, string>, fallbackCity: string): string {
+  const street = [tags['addr:street'], tags['addr:housenumber']].filter(Boolean).join(', ')
+  return [tags['addr:postcode'], tags['addr:city'] || fallbackCity, street].filter(Boolean).join(', ')
+}
+
+export function overpassElementsToRegistryRecords(elements: OverpassElement[], city: string): RegistryInputRecord[] {
+  const records: RegistryInputRecord[] = []
+  for (const element of elements) {
+    const tags = element.tags || {}
+    const companyName = tags.name || tags.operator || tags.brand
+    if (!companyName) continue
+    const latitude = element.lat ?? element.center?.lat
+    const longitude = element.lon ?? element.center?.lon
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue
+    const kind = tags.shop === 'car_parts' || tags.wholesale === 'car_parts'
+      ? 'магазин автозапчастей'
+      : tags.shop === 'tyres' ? 'шиномонтаж / шины' : 'автосервис'
+    records.push({
+      external_id: `${element.type}/${element.id}`,
+      company_name: companyName,
+      city: tags['addr:city'] || city,
+      address: addressFromTags(tags, city),
+      phone: tags['contact:phone'] || tags.phone || '',
+      domain: tags['contact:website'] || tags.website || '',
+      latitude,
+      longitude,
+      source_url: `https://www.openstreetmap.org/${element.type}/${element.id}`,
+      metadata: {
+        osm_type: element.type,
+        osm_id: element.id,
+        industry: kind,
+        opening_hours: tags.opening_hours || '',
+        email: tags['contact:email'] || tags.email || '',
+        brand: tags.brand || '',
+        operator: tags.operator || '',
+        osm_tags: tags,
+      },
+    })
+  }
+  return records
+}
+
+export async function searchOsmAutomotive(city: string, signal?: AbortSignal): Promise<RegistryInputRecord[]> {
+  const endpoint = process.env.OVERPASS_URL || 'https://maps.vk.com/osm/tools/overpass/api/interpreter'
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      'User-Agent': 'AutoLeadAI/1.0 (B2B lead discovery; contact configured by deployment owner)',
+    },
+    body: new URLSearchParams({ data: buildAutomotiveOverpassQuery(city) }),
+    signal,
+  })
+  if (!response.ok) throw new Error(`Overpass вернул HTTP ${response.status}`)
+  const payload: any = await response.json()
+  return overpassElementsToRegistryRecords(Array.isArray(payload?.elements) ? payload.elements : [], city)
+}
+
