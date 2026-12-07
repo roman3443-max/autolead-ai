@@ -478,6 +478,10 @@ export async function searchCompanies(city: string, industry: string, limit: num
         url: result.url,
         snippet: result.content
       }))
+      if (companies.length === 0 && attempt < 3) {
+        console.log('🔁 После фильтрации кандидатов не осталось; пробую резервный поисковый запрос')
+        continue
+      }
       console.log(`✅ Найдено ${companies.length} компаний`)
       return companies
     } catch (error: any) {
