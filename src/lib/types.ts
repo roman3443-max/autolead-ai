@@ -21,6 +21,8 @@ export interface ProposalItem {
 export interface Lead {
   id: string
   company_name: string
+  inn?: string
+  ogrn?: string
   domain: string
   city: string
   address?: string

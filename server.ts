@@ -7,6 +7,7 @@ import { authMiddleware, loginHandler, loginIpRateLimit, loginCredentialRateLimi
 import { createRateLimiter } from './src/lib/rateLimit.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
+import { getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -63,26 +64,11 @@ function getSupplierCatalog(profile: any = {}) {
   }
 }
 function normalizeLeadDomain(value: unknown): string {
-  const raw = String(value || '').trim()
-  if (!raw) return ''
-  try {
-    const url = new URL(raw.includes('://') ? raw : `https://${raw}`)
-    const host = url.hostname.toLowerCase().replace(/^www\./, '')
-    return host.includes('.') || host === 'localhost' ? host : ''
-  } catch { return '' }
-}
-
-function normalizeLeadText(value: unknown): string {
-  return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+  return normalizeDomain(value)
 }
 
 function getLeadDedupeKeys(lead: any): string[] {
-  const keys: string[] = []
-  const domain = normalizeLeadDomain(lead.domain)
-  if (domain) keys.push(`domain:${domain}`)
-  const company = normalizeLeadText(lead.company_name)
-  if (company) keys.push(`company:${company}|city:${normalizeLeadText(lead.city)}`)
-  return keys
+  return getLeadAutomaticDedupeKeys(lead)
 }
 function hasValidCoordinates(coordinates: any): boolean {
   if (!coordinates || coordinates.lat === '' || coordinates.lng === '' || coordinates.lat === null || coordinates.lng === null) return false
@@ -243,6 +229,8 @@ app.post('/api/leads/import', async (req, res) => {
         continue
       }
       const domain = normalizeLeadDomain(raw?.domain || raw?.website)
+      const rawInn = String(raw?.inn || '').trim()
+      const inn = rawInn ? normalizeInn(rawInn) : ''
       const city = String(raw?.city || '').trim().slice(0, 100)
       const industry = String(raw?.industry || '').trim().slice(0, 120)
       const phone = String(raw?.phone || '').trim().slice(0, 80)
@@ -257,7 +245,7 @@ app.post('/api/leads/import', async (req, res) => {
       const supplied = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')
       const hasCoordinates = supplied(raw?.lat) && supplied(raw?.lng) && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
       const lead: any = {
-        company_name, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
+        company_name, inn, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
         phone,
         coordinates: hasCoordinates ? { lat, lng } : undefined,
         coordinate_source: hasCoordinates ? 'import' : undefined,
@@ -269,6 +257,7 @@ app.post('/api/leads/import', async (req, res) => {
       }
       const qualityWarnings: string[] = []
       if (!city) qualityWarnings.push('не указан город')
+      if (rawInn && !inn) qualityWarnings.push('ИНН не прошёл проверку контрольного числа')
       if (!industry) qualityWarnings.push('не указан вид деятельности')
       if (!domain) qualityWarnings.push('не указан сайт')
       if (!phone && !lpr_emails.length) qualityWarnings.push('нет телефона и email')
@@ -350,7 +339,7 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 })
 
 app.put('/api/leads/:id', async (req, res) => {
-  const editable = new Set(['company_name','domain','city','industry','address','phone','brands','lpr','lpr_emails','email_source','status','status_history','comments','assigned_manager_id'])
+  const editable = new Set(['company_name','inn','domain','city','industry','address','phone','brands','lpr','lpr_emails','email_source','status','status_history','comments','assigned_manager_id'])
   if (Object.keys(req.body || {}).some(key => !editable.has(key))) return res.status(400).json({error:'Поле недоступно для ручного изменения'})
   const body: any = { ...req.body }
   const original = await db.leads.get(req.params.id)
@@ -374,6 +363,12 @@ app.put('/api/leads/:id', async (req, res) => {
     const normalizedDomain = rawDomain ? normalizeLeadDomain(rawDomain) : ''
     if (rawDomain && !normalizedDomain) return res.status(400).json({ error: 'Укажите корректный сайт или домен' })
     body.domain = normalizedDomain
+  }
+  if (body.inn !== undefined) {
+    const rawInn = String(body.inn || '').trim()
+    const inn = rawInn ? normalizeInn(rawInn) : ''
+    if (rawInn && !inn) return res.status(400).json({ error: 'ИНН должен содержать 10 или 12 цифр и пройти проверку контрольного числа' })
+    body.inn = inn
   }
   for (const [field, limit] of [['city', 100], ['industry', 120], ['address', 250], ['phone', 80]] as [string, number][]) {
     if (body[field] !== undefined) {

@@ -496,7 +496,7 @@ export default function App() {
 
   const beginLeadEdit = (lead: Lead) => {
     setLeadEditDraft({
-      company_name: lead.company_name || '', domain: lead.domain || '', city: lead.city || '',
+      company_name: lead.company_name || '', inn: lead.inn || '', domain: lead.domain || '', city: lead.city || '',
       industry: lead.industry || '', address: lead.address || '', phone: lead.phone || '',
       emails: (lead.lpr_emails || []).join('; '), brands: (lead.brands || []).join('; '),
       lprName: lead.lpr?.[0]?.name || '', lprPosition: lead.lpr?.[0]?.position || '',
@@ -529,7 +529,7 @@ export default function App() {
       const res = await apiFetch(`${API_URL}/api/leads/${selectedLead.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          company_name, domain: String(leadEditDraft.domain || '').trim(),
+          company_name, inn: String(leadEditDraft.inn || '').trim(), domain: String(leadEditDraft.domain || '').trim(),
           city: String(leadEditDraft.city || '').trim(), industry: String(leadEditDraft.industry || '').trim(),
           address: String(leadEditDraft.address || '').trim(), phone: String(leadEditDraft.phone || '').trim(),
           lpr, lpr_emails: emails, email_source: emailSource, brands,
@@ -915,7 +915,7 @@ export default function App() {
                 <div className="card !bg-ink-800/60 p-4 space-y-3">
                   <div className="grid sm:grid-cols-2 gap-3">
                     {([
-                      ['company_name', 'Компания'], ['domain', 'Сайт или домен'], ['city', 'Город'],
+                      ['company_name', 'Компания'], ['inn', 'ИНН'], ['domain', 'Сайт или домен'], ['city', 'Город'],
                       ['industry', 'Вид деятельности'], ['address', 'Адрес'], ['phone', 'Телефон'],
                       ['lprName', 'Контактное лицо / ЛПР'], ['lprPosition', 'Должность'],
                     ] as [string, string][]).map(([key, label]) => (
