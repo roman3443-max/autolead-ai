@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { parseRmspXmlStream } from './rmspAdapter.ts'
+import { prepareRegistryRecord } from './registryImport.ts'
+import { registryCandidateToLead } from './registrySearch.ts'
 
 test('streams FTS RSME XML and keeps only target automotive OKVED records', async () => {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -25,5 +27,32 @@ test('streams FTS RSME XML and keeps only target automotive OKVED records', asyn
   assert.deepEqual(records[0].okved, ['45.20'])
   assert.equal(records[0].metadata.msp_category, 'small')
   assert.equal(records[0].metadata.employee_count, 16)
+})
+
+test('converts an official-format FNS record into a searchable lead card', async () => {
+  const xml = `<Файл ВерсФорм="4.06" ТипИнф="РЕЕСТРМСП" КолДок="1">
+    <Документ ИдДок="c" ДатаСост="10.11.2026" ВидСубМСП="1" КатСубМСП="1" ССЧР="5">
+      <ОргВклМСП НаимОргСокр="ООО Авто Карта" ИННЮЛ="7707083893" ОГРН="1027700132195"/>
+      <СведМН КодРегион="66"><Регион Тип="обл." Наим="Свердловская"/><Город Тип="г." Наим="Екатеринбург"/></СведМН>
+      <СвОКВЭД><СвОКВЭДОсн КодОКВЭД="45.20.1" НаимОКВЭД="Техническое обслуживание легковых автомобилей"/></СвОКВЭД>
+    </Документ>
+  </Файл>`
+  const parsed: any[] = []
+  await parseRmspXmlStream(Readable.from([xml]), record => parsed.push(record))
+  const prepared = prepareRegistryRecord('rmsp_fns', parsed[0])
+  const lead = registryCandidateToLead({
+    organization: {
+      id: prepared.organization_id, legal_name: prepared.company_name, inn: prepared.inn,
+      ogrn: prepared.ogrn, ...prepared.metadata,
+    },
+    location: { id: prepared.location_id, city: prepared.city, address: prepared.address },
+    source: { provider: prepared.provider, source_url: prepared.source_url },
+  }, 'Екатеринбург', 'автосервис')
+
+  assert.equal(lead.company_name, 'ООО Авто Карта')
+  assert.equal(lead.city, 'Екатеринбург')
+  assert.equal(lead.inn, '7707083893')
+  assert.equal(lead.source_name, 'Реестр МСП ФНС')
+  assert.equal(lead.qualification_status, 'needs_review')
 })
 

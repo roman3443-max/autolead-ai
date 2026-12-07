@@ -81,7 +81,15 @@ export async function searchOsmAutomotive(city: string, signal?: AbortSignal): P
     signal,
   })
   if (!response.ok) throw new Error(`Overpass вернул HTTP ${response.status}`)
-  const payload: any = await response.json()
+  const body = await response.text()
+  let payload: any
+  try {
+    payload = JSON.parse(body)
+  } catch {
+    const serviceError = body.match(/(?:Error|ошибка)<\/strong>:\s*([^<]+)/i)?.[1]?.trim()
+    throw new Error(serviceError ? `Overpass: ${serviceError}` : 'Overpass вернул ответ не в формате JSON')
+  }
+  if (payload?.remark) throw new Error(`Overpass: ${String(payload.remark).slice(0, 300)}`)
   return overpassElementsToRegistryRecords(Array.isArray(payload?.elements) ? payload.elements : [], city)
 }
 

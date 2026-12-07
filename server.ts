@@ -11,6 +11,7 @@ import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, norm
 import { prepareRegistryRecord } from './src/lib/registryImport.ts'
 import { inferAutomotiveOkved, registryCandidateToLead } from './src/lib/registrySearch.ts'
 import { searchOsmAutomotive } from './src/lib/osmAdapter.ts'
+import { interleaveLeadSources } from './src/lib/sourceMix.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -1149,15 +1150,20 @@ async function launchPipelineJob(params: {
         businessSizeScores: { ...(globalScoring.businessSizeScores || {}), ...(taskScoring.businessSizeScores || {}) },
       }
       const enabledSources: string[] = Array.isArray(options?.sources) && options.sources.length ? options.sources : ['web']
-      const newLeads: any[] = []
+      const registryLeads: any[] = []
+      const osmLeads: any[] = []
+      const webLeads: any[] = []
+      const sourceWarnings: string[] = []
       if (enabledSources.includes('registry')) {
         const okved = inferAutomotiveOkved(industry)
         if (okved.length) {
           await updateJob(jobId, { stage: 'search', message: 'Поиск в реестре МСП...' })
           const registryCandidates = await db.registry.searchCandidates(city, okved, safeLimit)
           for (const candidate of registryCandidates) {
-            newLeads.push(rescoreLead(registryCandidateToLead(candidate, city, industry), scoring, supplierCatalog))
+            registryLeads.push(rescoreLead(registryCandidateToLead(candidate, city, industry), scoring, supplierCatalog))
           }
+        } else {
+          sourceWarnings.push('реестр МСП: для указанной ниши не определены профильные ОКВЭД')
         }
       }
       if (enabledSources.includes('osm')) {
@@ -1179,18 +1185,24 @@ async function launchPipelineJob(params: {
             lead.source_provider = 'OSM'
             lead.source_name = 'OpenStreetMap'
             lead.coordinate_source = 'osm'
-            newLeads.push(rescoreLead(lead, scoring, supplierCatalog))
+            osmLeads.push(rescoreLead(lead, scoring, supplierCatalog))
           }
         } catch (error) {
           console.error('⚠️ OSM-поиск недоступен; продолжаю с другими источниками:', error)
+          sourceWarnings.push(`OSM недоступен: ${String(error).replace(/^Error:\s*/, '').slice(0, 180)}`)
         }
       }
       if (enabledSources.includes('web')) {
-        const webLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
+        const discoveredWebLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
           void updateJob(jobId, { stage, processed, total: Math.max(total, 1), message: stageText[stage] || stage })
         }, { ...options, scoring, supplierCatalog })
-        newLeads.push(...webLeads)
+        webLeads.push(...discoveredWebLeads)
       }
+
+      // Keep every source represented in the final result. The list is not
+      // truncated here: duplicate/rejected candidates must not prevent later
+      // valid candidates from filling the requested limit.
+      const newLeads = interleaveLeadSources([webLeads, osmLeads, registryLeads])
 
       if (newLeads.length === 0) {
         const outcome = emptyPipelineOutcome()
@@ -1255,7 +1267,8 @@ async function launchPipelineJob(params: {
 
       const qualifiedCount = newLeads.filter((lead: any) => lead.qualification_status === 'qualified').length
       const reviewCount = newLeads.filter((lead: any) => lead.qualification_status !== 'qualified' && lead.qualification_status !== 'not_qualified').length
-      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, возможные дубли — ${possibleDuplicateCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов`
+      const warningText = sourceWarnings.length ? `; предупреждения: ${sourceWarnings.join(' · ')}` : ''
+      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, возможные дубли — ${possibleDuplicateCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов${warningText}`
       await updateJob(jobId, { status: 'done', stage: 'done', processed: newLeads.length, total: newLeads.length, added: addedCount, totalFound: newLeads.length, message })
       console.log(`✅ Job ${jobId}: ${message}`)
       onComplete?.({ status: 'done', found: newLeads.length, added: addedCount })
