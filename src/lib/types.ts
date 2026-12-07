@@ -1,6 +1,42 @@
 export interface Lpr { name: string; position: string; evidence?: string }
 export interface SocialSource { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }
 
+export interface Organization {
+  id: string
+  inn?: string
+  ogrn?: string
+  legal_name: string
+  normalized_name: string
+  status?: 'active' | 'inactive' | 'unknown'
+  okved?: string[]
+}
+
+export interface LeadLocation {
+  id: string
+  organization_id?: string
+  lead_id?: string
+  name?: string
+  city: string
+  address: string
+  coordinates?: { lat: number; lng: number }
+  coordinate_source?: string
+  verification_status?: 'verified' | 'approximate' | 'conflict' | 'unknown'
+}
+
+export interface EvidenceRecord {
+  id: string
+  lead_id?: string
+  organization_id?: string
+  location_id?: string
+  provider: string
+  source_url?: string
+  external_id?: string
+  fact_type: string
+  quote?: string
+  confidence?: number
+  retrieved_at: string
+}
+
 export interface ScoreFactor {
   key: string
   label: string
@@ -73,6 +109,11 @@ export interface Lead {
   assignment_source?: 'manual' | 'sector'
   search_task_id?: string
   search_task_name?: string
+  organization_id?: string
+  location_id?: string
+  identity_review_status?: 'possible_duplicate' | 'resolved_distinct' | 'merged'
+  possible_duplicate_of?: string
+  identity_match_reasons?: string[]
 }
 
 export interface SearchTask {

@@ -1,4 +1,5 @@
 export interface LeadIdentityInput {
+  id?: unknown
   inn?: unknown
   domain?: unknown
   phone?: unknown
@@ -70,5 +71,31 @@ export function getLeadIdentityKeys(lead: LeadIdentityInput): LeadIdentityKey[] 
 
 export function getLeadAutomaticDedupeKeys(lead: LeadIdentityInput): string[] {
   return getLeadIdentityKeys(lead).map(key => `${key.kind}:${key.value}`)
+}
+
+export function getLeadReviewKey(lead: LeadIdentityInput): string {
+  const company = normalizeIdentityText(lead.company_name)
+  const city = normalizeIdentityText(lead.city)
+  return company && city ? `company_city:${company}|${city}` : ''
+}
+
+export interface IdentityMatch {
+  kind: 'duplicate' | 'possible_duplicate' | 'distinct'
+  matchedLeadId?: string
+  reasons: string[]
+}
+
+export function classifyLeadIdentity(candidate: LeadIdentityInput, existingLeads: LeadIdentityInput[]): IdentityMatch {
+  const candidateStrong = new Set(getLeadAutomaticDedupeKeys(candidate))
+  const candidateReview = getLeadReviewKey(candidate)
+  for (const existing of existingLeads) {
+    const shared = getLeadAutomaticDedupeKeys(existing).filter(key => candidateStrong.has(key))
+    if (shared.length) return { kind: 'duplicate', matchedLeadId: String(existing.id || '') || undefined, reasons: shared }
+  }
+  if (candidateReview) {
+    const possible = existingLeads.find(existing => getLeadReviewKey(existing) === candidateReview)
+    if (possible) return { kind: 'possible_duplicate', matchedLeadId: String(possible.id || '') || undefined, reasons: [candidateReview] }
+  }
+  return { kind: 'distinct', reasons: [] }
 }
 

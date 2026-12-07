@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn, normalizePhone } from './leadIdentity.ts'
+import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn, normalizePhone } from './leadIdentity.ts'
 
 test('normalizes Russian phones into one identity', () => {
   assert.equal(normalizePhone('8 (912) 345-67-89'), '79123456789')
@@ -30,5 +30,26 @@ test('builds stable keys from strong identifiers and full outlet address', () =>
     'inn:7707083893', 'domain:example.ru', 'phone:79123456789',
     'company_address:авто сервис|ул ленина 10|екатеринбург',
   ])
+})
+
+test('classifies a shared strong identifier as a duplicate', () => {
+  assert.deepEqual(classifyLeadIdentity(
+    { company_name: 'Другая вывеска', domain: 'example.ru' },
+    [{ id: 'lead-1', company_name: 'Автосервис', domain: 'https://www.example.ru' }],
+  ), { kind: 'duplicate', matchedLeadId: 'lead-1', reasons: ['domain:example.ru'] })
+})
+
+test('sends same company and city without strong identifiers to review', () => {
+  assert.deepEqual(classifyLeadIdentity(
+    { company_name: 'Авто Плюс', city: 'Екатеринбург' },
+    [{ id: 'lead-2', company_name: 'Авто-Плюс', city: 'Екатеринбург' }],
+  ), { kind: 'possible_duplicate', matchedLeadId: 'lead-2', reasons: ['company_city:авто плюс|екатеринбург'] })
+})
+
+test('does not match namesakes in different cities', () => {
+  assert.deepEqual(classifyLeadIdentity(
+    { company_name: 'Авто Плюс', city: 'Москва' },
+    [{ id: 'lead-2', company_name: 'Авто Плюс', city: 'Екатеринбург' }],
+  ), { kind: 'distinct', reasons: [] })
 })
 

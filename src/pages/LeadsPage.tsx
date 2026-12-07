@@ -467,10 +467,10 @@ export default function LeadsPage(p: Props) {
         {importPreview && (
           <div className="space-y-4">
             <p className="text-sm text-slate-400">Файл: <span className="text-slate-200">{importSource}</span>. Импортируем с пересчётом скоринга и проверкой дублей.</p>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
               {[
                 ['Строк', importPreview.total], ['К импорту', importPreview.importable],
-                ['Дубли', importPreview.duplicates], ['Ошибки', importPreview.invalid],
+                ['Дубли', importPreview.duplicates], ['Возможные дубли', importPreview.possibleDuplicates || 0], ['Ошибки', importPreview.invalid],
                 ['Неполные', importPreview.needsReview || 0],
               ].map(([label, value]) => (
                 <div key={label} className="card !bg-ink-800/60 p-3">

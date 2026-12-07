@@ -7,7 +7,7 @@ import { authMiddleware, loginHandler, loginIpRateLimit, loginCredentialRateLimi
 import { createRateLimiter } from './src/lib/rateLimit.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
 import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
-import { getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
+import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -210,6 +210,7 @@ app.post('/api/leads/import', async (req, res) => {
   const sourceName = String(req.body?.sourceName || 'Внешняя база').trim().slice(0, 120)
   try {
     const existingLeads = await db.leads.list()
+    const identityUniverse = [...existingLeads]
     const knownKeys = new Set(existingLeads.flatMap((lead: any) => getLeadDedupeKeys(lead)))
     const supplier = (await db.settings.get('supplier_config')) || {}
     const catalog = getSupplierCatalog(supplier)
@@ -220,6 +221,7 @@ app.post('/api/leads/import', async (req, res) => {
     let imported = 0
     let importable = 0
     let duplicates = 0
+    let possibleDuplicates = 0
     let needsReview = 0
 
     for (const [index, raw] of rows.entries()) {
@@ -266,11 +268,20 @@ app.post('/api/leads/import', async (req, res) => {
       if (!brands.length) qualityWarnings.push('не указаны бренды')
       if (!hasCoordinates) qualityWarnings.push(String(raw?.lat ?? '').trim() || String(raw?.lng ?? '').trim() ? 'координаты некорректны' : 'нет координат для карты')
       const keys = getLeadDedupeKeys(lead)
-      if (keys.some(key => knownKeys.has(key))) {
+      const identityMatch = classifyLeadIdentity(lead, identityUniverse)
+      if (identityMatch.kind === 'duplicate' || keys.some(key => knownKeys.has(key))) {
         duplicates++
         if (duplicatePreview.length < 20) duplicatePreview.push({ row: index + 1, company_name, domain, city })
         keys.forEach(key => knownKeys.add(key))
         continue
+      }
+      if (identityMatch.kind === 'possible_duplicate') {
+        possibleDuplicates++
+        lead.qualification_status = 'needs_review'
+        lead.identity_review_status = 'possible_duplicate'
+        lead.possible_duplicate_of = identityMatch.matchedLeadId
+        lead.identity_match_reasons = identityMatch.reasons
+        qualityWarnings.push('возможный дубль: требуется проверка')
       }
       const scored = rescoreLead(lead, scoring, catalog)
       importable++
@@ -283,9 +294,10 @@ app.post('/api/leads/import', async (req, res) => {
         await assignLeadToKnownSector(importedLead)
         imported++
       }
+      identityUniverse.push(lead)
       keys.forEach(key => knownKeys.add(key))
     }
-    res.json({ dryRun, total: rows.length, importable, imported, duplicates, invalid: invalidRows.length, needsReview, newPreview, duplicatePreview, invalidRows })
+    res.json({ dryRun, total: rows.length, importable, imported, duplicates, possibleDuplicates, invalid: invalidRows.length, needsReview, newPreview, duplicatePreview, invalidRows })
   } catch (error) {
     console.error('❌ Ошибка импорта лидов:', error)
     res.status(500).json({ error: 'Не удалось обработать файл импорта' })
@@ -1088,12 +1100,15 @@ async function launchPipelineJob(params: {
         return
       }
 
-      // Дедупликация по домену, затем по названию и городу; так учитываются и импортированные записи.
+      // Сильные идентификаторы исключают точные дубли; совпадение названия и города
+      // только маркируется для ручной проверки и не объединяет компании автоматически.
       const existingLeads = await db.leads.list()
+      const identityUniverse = [...existingLeads]
       const knownLeadKeys = new Set(existingLeads.flatMap((lead: any) => getLeadDedupeKeys(lead)))
 
       let addedCount = 0
       let rejectedCount = 0
+      let possibleDuplicateCount = 0
       await updateJob(jobId, { stage: 'save', processed: 0, total: newLeads.length, message: stageText.save })
       for (const [index, lead] of newLeads.entries()) {
         if (lead.qualification_status === 'not_qualified') {
@@ -1102,9 +1117,20 @@ async function launchPipelineJob(params: {
           continue
         }
         const dedupeKeys = getLeadDedupeKeys(lead)
-        if (!dedupeKeys.some(key => knownLeadKeys.has(key))) {
+        const identityMatch = classifyLeadIdentity(lead, identityUniverse)
+        if (identityMatch.kind !== 'duplicate' && !dedupeKeys.some(key => knownLeadKeys.has(key))) {
+          if (identityMatch.kind === 'possible_duplicate') {
+            possibleDuplicateCount++
+            lead.qualification_status = 'needs_review'
+          }
           const savedLead = {
             ...lead,
+            ...(identityMatch.kind === 'possible_duplicate' ? {
+              qualification_status: 'needs_review',
+              identity_review_status: 'possible_duplicate',
+              possible_duplicate_of: identityMatch.matchedLeadId,
+              identity_match_reasons: identityMatch.reasons,
+            } : {}),
             ...source,
             source_type: 'search',
             id: `lead_${Date.now()}_${addedCount}`,
@@ -1117,6 +1143,7 @@ async function launchPipelineJob(params: {
           }
           await db.leads.create(savedLead)
           await assignLeadToKnownSector(savedLead)
+          identityUniverse.push(savedLead)
           dedupeKeys.forEach(key => knownLeadKeys.add(key))
           addedCount++
         }
@@ -1125,7 +1152,7 @@ async function launchPipelineJob(params: {
 
       const qualifiedCount = newLeads.filter((lead: any) => lead.qualification_status === 'qualified').length
       const reviewCount = newLeads.filter((lead: any) => lead.qualification_status !== 'qualified' && lead.qualification_status !== 'not_qualified').length
-      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов`
+      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, возможные дубли — ${possibleDuplicateCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов`
       await updateJob(jobId, { status: 'done', stage: 'done', processed: newLeads.length, total: newLeads.length, added: addedCount, totalFound: newLeads.length, message })
       console.log(`✅ Job ${jobId}: ${message}`)
       onComplete?.({ status: 'done', found: newLeads.length, added: addedCount })

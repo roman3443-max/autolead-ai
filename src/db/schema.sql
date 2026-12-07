@@ -66,3 +66,53 @@ CREATE TABLE IF NOT EXISTS kp_files (
 );
 
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;
+
+-- Каноническая компания отделена от её филиалов и точек присутствия.
+-- Текущая таблица leads сохраняется как рабочая карточка воронки.
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  inn TEXT,
+  ogrn TEXT,
+  legal_name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  status TEXT DEFAULT 'unknown',
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_organizations_inn_unique ON organizations(inn) WHERE inn IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_organizations_name ON organizations(normalized_name);
+
+CREATE TABLE IF NOT EXISTS lead_locations (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+  lead_id TEXT REFERENCES leads(id) ON DELETE SET NULL,
+  city TEXT,
+  address TEXT,
+  latitude DOUBLE PRECISION,
+  longitude DOUBLE PRECISION,
+  verification_status TEXT DEFAULT 'unknown',
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS idx_lead_locations_org ON lead_locations(organization_id);
+CREATE INDEX IF NOT EXISTS idx_lead_locations_lead ON lead_locations(lead_id);
+CREATE INDEX IF NOT EXISTS idx_lead_locations_city ON lead_locations(city);
+
+CREATE TABLE IF NOT EXISTS evidence_records (
+  id TEXT PRIMARY KEY,
+  lead_id TEXT REFERENCES leads(id) ON DELETE CASCADE,
+  organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+  location_id TEXT REFERENCES lead_locations(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  external_id TEXT,
+  source_url TEXT,
+  fact_type TEXT NOT NULL,
+  retrieved_at TIMESTAMPTZ DEFAULT now(),
+  data JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_lead ON evidence_records(lead_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_org ON evidence_records(organization_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_location ON evidence_records(location_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_provider_external ON evidence_records(provider, external_id, fact_type) WHERE external_id IS NOT NULL;
