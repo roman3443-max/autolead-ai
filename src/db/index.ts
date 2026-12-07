@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import type { PreparedRegistryRecord } from '../lib/registryImport.ts'
 
 // Загружаем .env независимо от точки входа (скрипты, тесты, сервер)
 const envPath = path.join(process.cwd(), '.env')
@@ -101,6 +102,18 @@ export async function initDb(): Promise<'pg' | 'json'> {
 }
 
 export function dbMode() { return mode }
+
+// Lightweight connectivity probe for readiness checks. It must never throw:
+// readiness is an operational signal and must not terminate the web process.
+export async function ping(): Promise<boolean> {
+  if (mode !== 'pg' || !exec) return false
+  try {
+    await exec('SELECT 1')
+    return true
+  } catch {
+    return false
+  }
+}
 
 export async function closeDb() {
   if (pgPool) await pgPool.end().catch(() => {})
@@ -487,6 +500,164 @@ export const db = {
       }
       const rows = await exec!('DELETE FROM sectors WHERE id = $1 RETURNING id', [id])
       return rows.length > 0
+    },
+  },
+
+  registry: {
+    async upsert(record: PreparedRegistryRecord): Promise<'created' | 'updated' | 'unchanged'> {
+      if (mode === 'json') {
+        const organizations = jsonStore.read('organizations.json', [])
+        const organization = {
+          id: record.organization_id, inn: record.inn || undefined, ogrn: record.ogrn || undefined,
+          legal_name: record.company_name, normalized_name: record.normalized_name,
+          status: 'unknown', okved: record.okved, ...record.metadata,
+        }
+        const orgIndex = organizations.findIndex((item: any) => item.id === record.organization_id)
+        if (orgIndex >= 0) organizations[orgIndex] = { ...organizations[orgIndex], ...organization }
+        else organizations.push(organization)
+        jsonStore.write('organizations.json', organizations)
+
+        const locations = jsonStore.read('lead_locations.json', [])
+        const location = {
+          id: record.location_id, organization_id: record.organization_id,
+          city: record.city, address: record.address,
+          coordinates: record.latitude === undefined ? undefined : { lat: record.latitude, lng: record.longitude },
+          verification_status: record.address ? 'verified' : 'unknown',
+          phone: record.phone, domain: record.domain,
+        }
+        const locationIndex = locations.findIndex((item: any) => item.id === record.location_id)
+        if (locationIndex >= 0) locations[locationIndex] = { ...locations[locationIndex], ...location }
+        else locations.push(location)
+        jsonStore.write('lead_locations.json', locations)
+
+        const sources = jsonStore.read('source_records.json', [])
+        const sourceIndex = sources.findIndex((item: any) => item.provider === record.provider && item.external_id === record.external_id)
+        const previousHash = sourceIndex >= 0 ? sources[sourceIndex].content_hash : ''
+        const source = {
+          id: record.source_record_id, provider: record.provider, external_id: record.external_id,
+          organization_id: record.organization_id, location_id: record.location_id,
+          content_hash: record.content_hash, source_url: record.source_url, metadata: record.metadata,
+          source_updated_at: record.source_updated_at, last_seen_at: new Date().toISOString(),
+          first_seen_at: sourceIndex >= 0 ? sources[sourceIndex].first_seen_at : new Date().toISOString(),
+        }
+        if (sourceIndex >= 0) sources[sourceIndex] = { ...sources[sourceIndex], ...source }
+        else sources.push(source)
+        jsonStore.write('source_records.json', sources)
+        return sourceIndex < 0 ? 'created' : previousHash === record.content_hash ? 'unchanged' : 'updated'
+      }
+
+      const previous = await exec!('SELECT content_hash FROM source_records WHERE provider = $1 AND external_id = $2', [record.provider, record.external_id])
+      await exec!(
+        `INSERT INTO organizations (id, inn, ogrn, legal_name, normalized_name, status, data)
+         VALUES ($1,$2,$3,$4,$5,'unknown',$6)
+         ON CONFLICT (id) DO UPDATE SET inn=$2, ogrn=$3, legal_name=$4, normalized_name=$5, updated_at=NOW(), data=$6`,
+        [record.organization_id, record.inn || null, record.ogrn || null, record.company_name, record.normalized_name, JSON.stringify({ okved: record.okved, ...record.metadata })]
+      )
+      await exec!('DELETE FROM organization_okved WHERE organization_id = $1 AND provider = $2', [record.organization_id, record.provider])
+      const okvedDetails = Array.isArray(record.metadata.okved_details) ? record.metadata.okved_details : []
+      for (const code of record.okved) {
+        const detail: any = okvedDetails.find((item: any) => item?.code === code) || {}
+        await exec!(
+          `INSERT INTO organization_okved (organization_id, provider, code, is_primary, name)
+           VALUES ($1,$2,$3,$4,$5) ON CONFLICT (organization_id, provider, code) DO UPDATE SET is_primary=$4, name=$5`,
+          [record.organization_id, record.provider, code, detail.primary === true, String(detail.name || '').slice(0, 1000) || null]
+        )
+      }
+      await exec!(
+        `INSERT INTO lead_locations (id, organization_id, city, address, latitude, longitude, verification_status, data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO UPDATE SET city=$3, address=$4, latitude=$5, longitude=$6, verification_status=$7, updated_at=NOW(), data=$8`,
+        [record.location_id, record.organization_id, record.city || null, record.address || null,
+          record.latitude ?? null, record.longitude ?? null, record.address ? 'verified' : 'unknown',
+          JSON.stringify({ phone: record.phone, domain: record.domain })]
+      )
+      await exec!(
+        `INSERT INTO source_records (id, provider, external_id, organization_id, location_id, content_hash, source_updated_at, data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (provider, external_id) DO UPDATE SET organization_id=$4, location_id=$5, content_hash=$6,
+           source_updated_at=$7, last_seen_at=NOW(), data=$8`,
+        [record.source_record_id, record.provider, record.external_id, record.organization_id, record.location_id,
+          record.content_hash, record.source_updated_at || null, JSON.stringify({ source_url: record.source_url, metadata: record.metadata })]
+      )
+      if (!previous[0]) return 'created'
+      return previous[0].content_hash === record.content_hash ? 'unchanged' : 'updated'
+    },
+    async searchCandidates(city: string, okved: string[], limit = 20): Promise<any[]> {
+      const cityValue = String(city || '').trim().toLowerCase()
+      const codes = [...new Set(okved.map(code => String(code).trim()).filter(Boolean))]
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+      const matchesCode = (candidate: string) => codes.length === 0 || codes.some(code => candidate === code || candidate.startsWith(`${code}.`))
+      if (mode === 'json') {
+        const organizations = jsonStore.read('organizations.json', [])
+        const locations = jsonStore.read('lead_locations.json', [])
+        const sources = jsonStore.read('source_records.json', [])
+        const result: any[] = []
+        for (const location of locations) {
+          if (cityValue && !String(location.city || '').toLowerCase().includes(cityValue)) continue
+          const organization = organizations.find((item: any) => item.id === location.organization_id)
+          if (!organization || !(organization.okved || []).some(matchesCode)) continue
+          const source = sources.find((item: any) => item.organization_id === organization.id && item.location_id === location.id)
+          result.push({ organization, location, source })
+          if (result.length >= safeLimit) break
+        }
+        return result
+      }
+      const params: any[] = [cityValue]
+      const okvedJoin = codes.length ? 'JOIN organization_okved k ON k.organization_id = o.id' : ''
+      const okvedWhere = codes.length
+        ? `AND (${codes.map(code => {
+            params.push(code)
+            return `(k.code = $${params.length} OR k.code LIKE $${params.length} || '.%')`
+          }).join(' OR ')})`
+        : ''
+      params.push(Math.max(safeLimit, safeLimit * Math.max(1, codes.length)))
+      const rows = await exec!(
+        `SELECT o.id AS organization_id, o.inn, o.ogrn, o.legal_name, o.data AS organization_data,
+                l.id AS location_id, l.city, l.address, l.latitude, l.longitude, l.data AS location_data,
+                s.provider, s.external_id, s.data AS source_data
+         FROM organizations o
+         JOIN lead_locations l ON l.organization_id = o.id
+         JOIN source_records s ON s.organization_id = o.id AND s.location_id = l.id
+         ${okvedJoin}
+         WHERE ($1 = '' OR LOWER(COALESCE(l.city,'')) LIKE '%' || $1 || '%')
+           ${okvedWhere}
+         ORDER BY o.legal_name ASC
+         LIMIT $${params.length}`,
+        params
+      )
+      const seen = new Set<string>()
+      return rows.filter(row => {
+        const key = `${row.organization_id}|${row.location_id}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      }).slice(0, safeLimit).map(row => ({
+        organization: { id: row.organization_id, inn: row.inn, ogrn: row.ogrn, legal_name: row.legal_name, ...row.organization_data },
+        location: { id: row.location_id, city: row.city, address: row.address, coordinates: row.latitude === null ? undefined : { lat: Number(row.latitude), lng: Number(row.longitude) }, ...row.location_data },
+        source: { provider: row.provider, external_id: row.external_id, ...row.source_data },
+      }))
+    },
+    async saveRun(run: any): Promise<void> {
+      if (mode === 'json') {
+        const runs = jsonStore.read('registry_import_runs.json', [])
+        const index = runs.findIndex((item: any) => item.id === run.id)
+        if (index >= 0) runs[index] = { ...runs[index], ...run }
+        else runs.push(run)
+        jsonStore.write('registry_import_runs.json', runs.slice(-200))
+        return
+      }
+      await exec!(
+        `INSERT INTO registry_import_runs (id, provider, status, started_at, finished_at, data)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (id) DO UPDATE SET status=$3, finished_at=$5, data=$6`,
+        [run.id, run.provider, run.status, run.started_at || new Date(), run.finished_at || null, JSON.stringify(run)]
+      )
+    },
+    async listRuns(limit = 20): Promise<any[]> {
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+      if (mode === 'json') return jsonStore.read('registry_import_runs.json', []).slice(-safeLimit).reverse()
+      const rows = await exec!('SELECT data FROM registry_import_runs ORDER BY started_at DESC LIMIT $1', [safeLimit])
+      return rows.map(row => row.data)
     },
   },
 

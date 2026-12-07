@@ -45,6 +45,7 @@ interface PipelineOptions {
   useAI?: boolean
   useGeocode?: boolean
   supplierCatalog?: SupplierCatalog
+  industry?: string
 }
 
 const DEFAULT_SCORING: ScoringConfig = {
@@ -151,14 +152,29 @@ ${rows}
 const EXCLUDED_DOMAINS = [
   'avito.ru', 'tiu.ru', 'pulscen.ru', 'flamp.ru', 'yell.ru', 'zoon.ru',
   'asktel.ru', 'spravker.ru', 'help-tel.ru', 'orgs.biz', 'feech.org', 'yp.ru',
-  'list-org.com', 'rusprofile.ru', 'sbis.ru', '2gis.ru', 'yandex.ru', 'yandex.com',
+  'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
+  'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
+  'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
+  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz',
+  '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
 ]
 
-function isExcludedDomain(hostname: string): boolean {
+export function isExcludedDomain(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, '')
   return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
+}
+
+export function isLikelyDirectoryResult(hostname: string, title = '', snippet = ''): boolean {
+  if (isExcludedDomain(hostname)) return true
+  const text = `${title} ${snippet}`.toLowerCase().replace(/\s+/g, ' ')
+  return /реквизиты.{0,80}(выписк|егрюл)|телефон.{0,30}адрес.{0,30}контакт.{0,80}(отзыв|ваканси)|карточка компании.{0,80}(инн|огрн)/i.test(text)
+}
+
+export function searchCandidateLimit(limit: number): number {
+  const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit) || 1))
+  return Math.min(20, Math.max(safeLimit * 3, safeLimit + 5))
 }
 
 // Email-паттерны не генерируем: сохраняем только адреса, найденные в источнике.
@@ -167,6 +183,12 @@ interface LeadData {
   company_name: string
   domain: string
   city: string
+  industry?: string
+  source_type?: 'web'
+  source_name?: string
+  source_provider?: string
+  source_url?: string
+  ai_status?: 'success' | 'fallback' | 'disabled'
   address?: string
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim'
@@ -433,28 +455,40 @@ export function rescoreLead(lead: any, overrides?: Partial<ScoringConfig> | null
 export async function searchCompanies(city: string, industry: string, limit: number = 10) {
   console.log(`🔍 Поиск компаний: ${city}, ${industry}`)
 
-  const query = `${industry} ${city} компания оптом официальный сайт`
+  // Не добавляем «оптом»: это уводит выдачу к конкурентам и поставщикам,
+  // хотя менеджер часто ищет именно потенциальных покупателей.
+  const query = `${industry} ${city} официальный сайт организации`
+  const shortQuery = `${industry} ${city} компании адрес`
+  const candidateLimit = searchCandidateLimit(limit)
   let lastError: any = null
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const response = await tvly.search(query, { searchDepth: 'basic', maxResults: limit })
+      const response = await tvly.search(attempt === 1 ? query : shortQuery, {
+        searchDepth: 'basic',
+        maxResults: candidateLimit,
+        timeout: 25
+      })
       const raw = response.results || []
       const filtered = raw.filter((result: any) => {
         try {
           const host = new URL(result.url).hostname.toLowerCase()
-          return !isExcludedDomain(host)
+          return !isLikelyDirectoryResult(host, String(result.title || ''), String(result.content || ''))
         } catch { return false }
       })
       const excludedCount = raw.length - filtered.length
       if (excludedCount > 0) console.log(`🧹 Отфильтровано агрегаторов/мусора: ${excludedCount}`)
 
-      const companies = filtered.map((result: any) => ({
+      const companies = filtered.slice(0, limit).map((result: any) => ({
         company_name: result.title || 'Неизвестная компания',
         domain: new URL(result.url).hostname.replace(/^www\./, ''),
         url: result.url,
         snippet: result.content
       }))
+      if (companies.length === 0 && attempt < 3) {
+        console.log('🔁 После фильтрации кандидатов не осталось; пробую резервный поисковый запрос')
+        continue
+      }
       console.log(`✅ Найдено ${companies.length} компаний`)
       return companies
     } catch (error: any) {
@@ -526,6 +560,12 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         company_name: company.company_name,
         domain: company.domain,
         city,
+        industry: String(options?.industry || ''),
+        source_type: 'web',
+        source_name: 'Tavily',
+        source_provider: 'Tavily',
+        source_url: company.url,
+        ai_status: useAI ? (ai ? 'success' : 'fallback') : 'disabled',
         address,
         coordinates: geocoding ? { lat: geocoding.lat, lng: geocoding.lng } : undefined,
         coordinate_source: geocoding?.source,
@@ -619,10 +659,9 @@ export async function runPipeline(
   onProgress?.('search', companies.length, limit)
   if (companies.length === 0) return []
 
-  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), options)
+  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), { ...options, industry })
   if (companies.length > 0 && leads.length === 0) {
-    // Компании нашлись, но ни один сайт не спарсился — почти всегда это проблема Firecrawl
-    throw new Error(`Firecrawl: найдено ${companies.length} компаний, но ни один сайт не удалось спарсить. Проверьте FIRECRAWL_API_KEY и баланс кредитов.`)
+    throw new Error(`Найдено компаний: ${companies.length}, но ни один сайт не удалось прочитать. Проверьте доступность сайтов и состояние Firecrawl, затем повторите поиск.`)
   }
   saveGeocodeCache()
   console.log('✅ Пайплайн завершен!')

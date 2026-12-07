@@ -1,4 +1,41 @@
 export interface Lpr { name: string; position: string; evidence?: string }
+export interface SocialSource { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }
+
+export interface Organization {
+  id: string
+  inn?: string
+  ogrn?: string
+  legal_name: string
+  normalized_name: string
+  status?: 'active' | 'inactive' | 'unknown'
+  okved?: string[]
+}
+
+export interface LeadLocation {
+  id: string
+  organization_id?: string
+  lead_id?: string
+  name?: string
+  city: string
+  address: string
+  coordinates?: { lat: number; lng: number }
+  coordinate_source?: string
+  verification_status?: 'verified' | 'approximate' | 'conflict' | 'unknown'
+}
+
+export interface EvidenceRecord {
+  id: string
+  lead_id?: string
+  organization_id?: string
+  location_id?: string
+  provider: string
+  source_url?: string
+  external_id?: string
+  fact_type: string
+  quote?: string
+  confidence?: number
+  retrieved_at: string
+}
 
 export interface ScoreFactor {
   key: string
@@ -20,15 +57,32 @@ export interface ProposalItem {
 export interface Lead {
   id: string
   company_name: string
+  inn?: string
+  ogrn?: string
   domain: string
   city: string
   address?: string
   industry?: string
+  source_provider?: 'Tavily' | 'Firecrawl' | 'FNS_RMSP' | 'OSM'
+  source_url?: string
+  source_title?: string
+  source_snippet?: string
+  social_sources?: SocialSource[]
+  requested_city?: string
+  qualification_status?: 'qualified' | 'needs_review' | 'not_qualified'
+  brand_evidence?: { brand: string; quote: string }[]
+  llm_detail?: string
+  llm_status?: 'ok' | 'unavailable' | 'disabled'
+  industry_evidence?: string
+  city_evidence?: string
+  address_evidence?: string
+  customer_role?: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
+  customer_role_evidence?: string
   phone?: string
-  source_type?: 'import' | 'search'
+  source_type?: 'import' | 'search' | 'registry'
   source_name?: string
   coordinates?: { lat: number; lng: number }
-  coordinate_source?: 'nominatim' | 'import'
+  coordinate_source?: 'nominatim' | 'import' | 'osm'
   lpr: Lpr[]
   lpr_emails: string[]
   email_source?: 'website' | 'import' | 'manual' | 'none'
@@ -54,6 +108,11 @@ export interface Lead {
   assigned_manager_id?: string
   search_task_id?: string
   search_task_name?: string
+  organization_id?: string
+  location_id?: string
+  identity_review_status?: 'possible_duplicate' | 'resolved_distinct' | 'merged'
+  possible_duplicate_of?: string
+  identity_match_reasons?: string[]
 }
 
 export interface SearchTask {
@@ -65,6 +124,7 @@ export interface SearchTask {
   scoring?: { weights: Record<string, number> } | null
   use_ai?: boolean
   use_geocode?: boolean
+  sources?: ('web' | 'registry' | 'osm')[]
   status: 'draft' | 'running' | 'done' | 'error'
   last_run?: string | null
   leads_found?: number

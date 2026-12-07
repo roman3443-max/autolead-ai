@@ -50,6 +50,7 @@ function parseLeadCsv(input: string): any[] {
   const headers = records[0].map(normalize)
   const aliases: Record<string, string[]> = {
     company_name: ['company_name', 'company name', 'company', 'компания', 'название компании', 'организация', 'название организации'],
+    inn: ['inn', 'инн'],
     domain: ['domain', 'website', 'site', 'url', 'сайт', 'веб-сайт'],
     city: ['city', 'город', 'населенный пункт'],
     industry: ['industry', 'activity', 'вид деятельности', 'отрасль', 'сфера деятельности'],
@@ -70,7 +71,7 @@ function parseLeadCsv(input: string): any[] {
     const value = (key: string) => indexes[key] < 0 ? '' : String(record[indexes[key]] || '').trim()
     const numberOrUndefined = (raw: string) => raw ? Number(raw.replace(',', '.')) : undefined
     return {
-      company_name: value('company_name'), domain: value('domain'), city: value('city'),
+      company_name: value('company_name'), inn: value('inn'), domain: value('domain'), city: value('city'),
       industry: value('industry'), address: value('address'), phone: value('phone'), email: value('email'),
       brands: value('brands'), lpr_name: value('lpr_name'), lpr_position: value('lpr_position'),
       lat: numberOrUndefined(value('lat')), lng: numberOrUndefined(value('lng')),
@@ -269,7 +270,7 @@ export default function LeadsPage(p: Props) {
             </button>
             <input ref={fileInput} type="file" accept=".csv,text/csv" onChange={e => void handleImportFile(e.target.files?.[0])} className="hidden" />
             <button onClick={() => {
-              const csv = '\uFEFFКомпания;Сайт;Город;Вид деятельности;Адрес;Телефон;Email;Бренды;ЛПР;Должность;Широта;Долгота\r\nАвтоСервис;example.ru;Екатеринбург;СТО;Ленина 1;+7 900 000-00-00;info@example.ru;Bosch;Иван Иванов;Директор;56.838;60.597'
+              const csv = '\uFEFFКомпания;ИНН;Сайт;Город;Вид деятельности;Адрес;Телефон;Email;Бренды;ЛПР;Должность;Широта;Долгота\r\nАвтоСервис;7707083893;example.ru;Екатеринбург;СТО;Ленина 1;+7 900 000-00-00;info@example.ru;Bosch;Иван Иванов;Директор;56.838;60.597'
               const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
               const a = document.createElement('a'); a.href = url; a.download = 'шаблон_импорта_лидов.csv'
               document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url)
@@ -414,10 +415,10 @@ export default function LeadsPage(p: Props) {
         {importPreview && (
           <div className="space-y-4">
             <p className="text-sm text-slate-400">Файл: <span className="text-slate-200">{importSource}</span>. Импортируем с пересчётом скоринга и проверкой дублей.</p>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
               {[
                 ['Строк', importPreview.total], ['К импорту', importPreview.importable],
-                ['Дубли', importPreview.duplicates], ['Ошибки', importPreview.invalid],
+                ['Дубли', importPreview.duplicates], ['Возможные дубли', importPreview.possibleDuplicates || 0], ['Ошибки', importPreview.invalid],
                 ['Неполные', importPreview.needsReview || 0],
               ].map(([label, value]) => (
                 <div key={label} className="card !bg-ink-800/60 p-3">
