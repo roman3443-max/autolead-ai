@@ -6,6 +6,7 @@ import { db, initDb, closeDb, dbMode } from './src/db/index.ts'
 import { authMiddleware, loginHandler, loginIpRateLimit, loginCredentialRateLimit, requireAdmin, assertAuthConfig } from './src/auth.ts'
 import { createRateLimiter } from './src/lib/rateLimit.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
+import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
 
 const app = express()
 const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001
@@ -1086,11 +1087,9 @@ async function launchPipelineJob(params: {
       }, { ...options, scoring, supplierCatalog })
 
       if (newLeads.length === 0) {
-        await updateJob(jobId, {
-          status: 'error',
-          error: 'Компании не найдены. Попробуйте изменить город/отрасль или проверьте API-ключи.'
-        })
-        onComplete?.({ status: 'error', found: 0, added: 0 })
+        const outcome = emptyPipelineOutcome()
+        await updateJob(jobId, outcome.job)
+        onComplete?.(outcome.completion)
         return
       }
 
