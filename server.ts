@@ -1030,7 +1030,9 @@ async function launchPipelineJob(params: {
 
       if (newLeads.length === 0) {
         const outcome = emptyPipelineOutcome()
-        await updateJob(jobId, outcome.job)
+        const warningText = sourceWarnings.length ? ` Предупреждения источников: ${sourceWarnings.join(' · ')}` : ''
+        const job = { ...outcome.job, message: `${outcome.job.message}${warningText}` }
+        await updateJob(jobId, job)
         onComplete?.(outcome.completion)
         return
       }
