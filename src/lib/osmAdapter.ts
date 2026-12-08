@@ -69,8 +69,22 @@ export function overpassElementsToRegistryRecords(elements: OverpassElement[], c
   return records
 }
 
-export async function searchOsmAutomotive(city: string, signal?: AbortSignal): Promise<RegistryInputRecord[]> {
-  const endpoint = process.env.OVERPASS_URL || 'https://maps.vk.com/osm/tools/overpass/api/interpreter'
+export function getOverpassEndpoints(): string[] {
+  const configured = [
+    process.env.OVERPASS_URL,
+    ...(process.env.OVERPASS_FALLBACK_URLS || '').split(','),
+  ].map(value => String(value || '').trim()).filter(Boolean)
+  const defaults = [
+    'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+  ]
+  return [...new Set([...configured, ...defaults])]
+}
+
+async function fetchOverpass(endpoint: string, city: string, signal?: AbortSignal): Promise<RegistryInputRecord[]> {
+  const timeoutSignal = AbortSignal.timeout(18_000)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -78,7 +92,7 @@ export async function searchOsmAutomotive(city: string, signal?: AbortSignal): P
       'User-Agent': 'AutoLeadAI/1.0 (B2B lead discovery; contact configured by deployment owner)',
     },
     body: new URLSearchParams({ data: buildAutomotiveOverpassQuery(city) }),
-    signal,
+    signal: combinedSignal,
   })
   if (!response.ok) throw new Error(`Overpass вернул HTTP ${response.status}`)
   const body = await response.text()
@@ -91,5 +105,20 @@ export async function searchOsmAutomotive(city: string, signal?: AbortSignal): P
   }
   if (payload?.remark) throw new Error(`Overpass: ${String(payload.remark).slice(0, 300)}`)
   return overpassElementsToRegistryRecords(Array.isArray(payload?.elements) ? payload.elements : [], city)
+}
+
+export async function searchOsmAutomotive(city: string, signal?: AbortSignal): Promise<RegistryInputRecord[]> {
+  const errors: string[] = []
+  for (const endpoint of getOverpassEndpoints()) {
+    try {
+      return await fetchOverpass(endpoint, city, signal)
+    } catch (error: any) {
+      if (signal?.aborted) throw error
+      let host = endpoint
+      try { host = new URL(endpoint).hostname } catch { /* keep endpoint */ }
+      errors.push(`${host}: ${String(error?.message || error).slice(0, 120)}`)
+    }
+  }
+  throw new Error(`Все Overpass endpoint'ы недоступны: ${errors.join(' · ')}`)
 }
 
