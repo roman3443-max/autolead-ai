@@ -81,6 +81,8 @@ export interface Lead {
   phone?: string
   source_type?: 'import' | 'search' | 'registry'
   source_name?: string
+  ai_status?: 'success' | 'fallback' | 'disabled'
+  ai_provider?: 'gemini' | 'openrouter' | 'none'
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim' | 'import' | 'osm'
   lpr: Lpr[]
