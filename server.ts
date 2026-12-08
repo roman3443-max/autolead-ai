@@ -123,6 +123,10 @@ app.get('/api/ready', async (_req, res) => {
     tavily: Boolean(process.env.TAVILY_API_KEY),
     firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
     llm: Boolean(process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
+    llm_providers: {
+      gemini: Boolean(process.env.GEMINI_API_KEY),
+      openrouter: Boolean(process.env.OPENROUTER_API_KEY),
+    },
     overpass: Boolean(process.env.OVERPASS_URL),
   }
   const criticalIntegrationsReady = integrations.tavily && integrations.firecrawl && integrations.llm
@@ -993,7 +997,9 @@ async function launchPipelineJob(params: {
       if (enabledSources.includes('osm')) {
         try {
           await updateJob(jobId, { stage: 'search', message: 'Поиск офлайн-точек в OpenStreetMap...' })
-          const osmRecords = await searchOsmAutomotive(city, AbortSignal.timeout(30_000))
+          // Три endpoint'а получают до 18 секунд каждый; общий лимит не должен
+          // обрывать резервную цепочку после первого медленного сервера.
+          const osmRecords = await searchOsmAutomotive(city, AbortSignal.timeout(60_000))
           for (const raw of osmRecords.slice(0, safeLimit)) {
             const prepared = prepareRegistryRecord('osm', raw)
             await db.registry.upsert(prepared)
