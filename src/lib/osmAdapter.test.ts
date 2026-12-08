@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildAutomotiveOverpassQuery, overpassElementsToRegistryRecords, searchOsmAutomotive } from './osmAdapter.ts'
+import { buildAutomotiveOverpassQuery, getOverpassEndpoints, overpassElementsToRegistryRecords, searchOsmAutomotive } from './osmAdapter.ts'
 
 test('builds bounded automotive Overpass query', () => {
   const query = buildAutomotiveOverpassQuery('Екатеринбург')
@@ -28,6 +28,48 @@ test('reports a JSON Overpass remark instead of returning an empty result', asyn
     await assert.rejects(() => searchOsmAutomotive('Москва'), /runtime timeout/)
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('falls back to the next Overpass endpoint', async () => {
+  const originalFetch = globalThis.fetch
+  const originalPrimary = process.env.OVERPASS_URL
+  const originalFallbacks = process.env.OVERPASS_FALLBACK_URLS
+  process.env.OVERPASS_URL = 'https://primary.test/api'
+  process.env.OVERPASS_FALLBACK_URLS = 'https://fallback.test/api'
+  const calls: string[] = []
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    calls.push(url)
+    if (url.includes('primary.test')) return new Response('unavailable', { status: 504 })
+    return new Response(JSON.stringify({ elements: [] }), { status: 200 })
+  }
+  try {
+    assert.deepEqual(await searchOsmAutomotive('Москва'), [])
+    assert.deepEqual(calls.slice(0, 2), ['https://primary.test/api', 'https://fallback.test/api'])
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalPrimary === undefined) delete process.env.OVERPASS_URL
+    else process.env.OVERPASS_URL = originalPrimary
+    if (originalFallbacks === undefined) delete process.env.OVERPASS_FALLBACK_URLS
+    else process.env.OVERPASS_FALLBACK_URLS = originalFallbacks
+  }
+})
+
+test('deduplicates configured Overpass endpoints', () => {
+  const originalPrimary = process.env.OVERPASS_URL
+  const originalFallbacks = process.env.OVERPASS_FALLBACK_URLS
+  process.env.OVERPASS_URL = 'https://same.test/api'
+  process.env.OVERPASS_FALLBACK_URLS = 'https://same.test/api, https://other.test/api'
+  try {
+    const endpoints = getOverpassEndpoints()
+    assert.equal(endpoints.filter(endpoint => endpoint === 'https://same.test/api').length, 1)
+    assert.ok(endpoints.includes('https://other.test/api'))
+  } finally {
+    if (originalPrimary === undefined) delete process.env.OVERPASS_URL
+    else process.env.OVERPASS_URL = originalPrimary
+    if (originalFallbacks === undefined) delete process.env.OVERPASS_FALLBACK_URLS
+    else process.env.OVERPASS_FALLBACK_URLS = originalFallbacks
   }
 })
 
