@@ -46,6 +46,7 @@ interface PipelineOptions {
   useGeocode?: boolean
   supplierCatalog?: SupplierCatalog
   industry?: string
+  targetLimit?: number
 }
 
 const DEFAULT_SCORING: ScoringConfig = {
@@ -175,6 +176,14 @@ export function isLikelyDirectoryResult(hostname: string, title = '', snippet = 
 export function searchCandidateLimit(limit: number): number {
   const safeLimit = Math.max(1, Math.min(20, Math.trunc(limit) || 1))
   return Math.min(20, Math.max(safeLimit * 3, safeLimit + 5))
+}
+
+export function buildLeadSearchQueries(city: string, industry: string): string[] {
+  return [
+    `${industry} ${city} официальный сайт организации`,
+    `${industry} ${city} контакты сайт`,
+    `${industry} ${city} услуги компания`,
+  ]
 }
 
 // Email-паттерны не генерируем: сохраняем только адреса, найденные в источнике.
@@ -457,14 +466,15 @@ export async function searchCompanies(city: string, industry: string, limit: num
 
   // Не добавляем «оптом»: это уводит выдачу к конкурентам и поставщикам,
   // хотя менеджер часто ищет именно потенциальных покупателей.
-  const query = `${industry} ${city} официальный сайт организации`
-  const shortQuery = `${industry} ${city} компании адрес`
+  const queries = buildLeadSearchQueries(city, industry)
   const candidateLimit = searchCandidateLimit(limit)
   let lastError: any = null
+  const candidates: any[] = []
+  const seenUrls = new Set<string>()
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (const [queryIndex, query] of queries.entries()) {
     try {
-      const response = await tvly.search(attempt === 1 ? query : shortQuery, {
+      const response = await tvly.search(query, {
         searchDepth: 'basic',
         maxResults: candidateLimit,
         timeout: 25
@@ -479,31 +489,35 @@ export async function searchCompanies(city: string, industry: string, limit: num
       const excludedCount = raw.length - filtered.length
       if (excludedCount > 0) console.log(`🧹 Отфильтровано агрегаторов/мусора: ${excludedCount}`)
 
-      const companies = filtered.slice(0, limit).map((result: any) => ({
-        company_name: result.title || 'Неизвестная компания',
-        domain: new URL(result.url).hostname.replace(/^www\./, ''),
-        url: result.url,
-        snippet: result.content
-      }))
-      if (companies.length === 0 && attempt < 3) {
-        console.log('🔁 После фильтрации кандидатов не осталось; пробую резервный поисковый запрос')
-        continue
+      for (const result of filtered) {
+        const url = String(result.url || '')
+        if (!url || seenUrls.has(url)) continue
+        seenUrls.add(url)
+        candidates.push({
+          company_name: result.title || 'Неизвестная компания',
+          domain: new URL(url).hostname.replace(/^www\./, ''),
+          url,
+          snippet: result.content,
+          search_query: query,
+        })
+        if (candidates.length >= candidateLimit) break
       }
-      console.log(`✅ Найдено ${companies.length} компаний`)
-      return companies
+      if (candidates.length >= candidateLimit) break
+      if (queryIndex < queries.length - 1) console.log(`🔁 Собрано кандидатов: ${candidates.length}; пробую резервный запрос`)
     } catch (error: any) {
       lastError = error
       const msg = String(error?.message || error)
-      const is429 = msg.includes('429') || msg.toLowerCase().includes('rate limit')
-      console.error(`❌ Ошибка Tavily (попытка ${attempt}/3):`, msg.slice(0, 120))
-      if (!is429 || attempt === 3) {
-        // Прокидываем реальную причину — чтобы в UI была точная ошибка (ключ/квота), а не "не найдено"
-        throw new Error(`Tavily: ${msg.slice(0, 200)}`)
-      }
-      await new Promise(r => setTimeout(r, 4000 * attempt))
+      console.error(`❌ Ошибка Tavily (запрос ${queryIndex + 1}/${queries.length}):`, msg.slice(0, 120))
+      if (queryIndex < queries.length - 1) await new Promise(r => setTimeout(r, 1500))
     }
   }
-  throw lastError || new Error('Tavily: неизвестная ошибка')
+  if (candidates.length > 0) {
+    console.log(`✅ Собрано ${candidates.length} кандидатов для проверки сайтов`)
+    return candidates
+  }
+  if (lastError) throw new Error(`Tavily: ${String(lastError?.message || lastError).slice(0, 200)}`)
+  console.log('✅ Подходящих кандидатов после фильтрации не найдено')
+  return []
 }
 
 // --- Этап 2: Обогащение данных через Firecrawl ---
@@ -512,6 +526,7 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
   const scoringCfg = loadScoringConfig(options?.scoring)
   const catalog = loadCatalog(options?.supplierCatalog)
   const useAI = options?.useAI ?? true
+  const targetLimit = Math.max(1, Math.min(20, Math.trunc(options?.targetLimit || companies.length)))
   const enrichedLeads: LeadData[] = []
 
   for (const [idx, company] of companies.entries()) {
@@ -584,6 +599,10 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
       })
 
       console.log(`  ✅ ${company.domain}: ЛПР с цитатой=${lpr.length}, email с сайта=${lpr_emails.length}, геокодирование=${geocoding ? 'Nominatim' : 'нет'}, Размер=${businessSize}, Опт=${wholesale}, Скор=${lead_score} (${lead_tier})`)
+      if (enrichedLeads.length >= targetLimit) {
+        onProgress?.(idx + 1, companies.length)
+        break
+      }
     } catch (error) {
       console.error(`  ❌ Ошибка при парсинге ${company.domain}:`, error)
     }
@@ -659,7 +678,7 @@ export async function runPipeline(
   onProgress?.('search', companies.length, limit)
   if (companies.length === 0) return []
 
-  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), { ...options, industry })
+  const leads = await enrichCompanyData(companies, city, (p, t) => onProgress?.('enrich', p, t), { ...options, industry, targetLimit: limit })
   if (companies.length > 0 && leads.length === 0) {
     throw new Error(`Найдено компаний: ${companies.length}, но ни один сайт не удалось прочитать. Проверьте доступность сайтов и состояние Firecrawl, затем повторите поиск.`)
   }
