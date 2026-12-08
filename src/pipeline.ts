@@ -156,7 +156,7 @@ const EXCLUDED_DOMAINS = [
   'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
   'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
-  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz',
+  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz', 'rfadres.ru',
   '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
@@ -170,7 +170,7 @@ export function isExcludedDomain(hostname: string): boolean {
 export function isLikelyDirectoryResult(hostname: string, title = '', snippet = ''): boolean {
   if (isExcludedDomain(hostname)) return true
   const text = `${title} ${snippet}`.toLowerCase().replace(/\s+/g, ' ')
-  return /реквизиты.{0,80}(выписк|егрюл)|телефон.{0,30}адрес.{0,30}контакт.{0,80}(отзыв|ваканси)|карточка компании.{0,80}(инн|огрн)/i.test(text)
+  return /реквизиты.{0,80}(выписк|егрюл)|телефон.{0,30}адрес.{0,30}контакт.{0,80}(отзыв|ваканси)|карточка компании.{0,80}(инн|огрн)|адрес.{0,30}телефон.{0,30}сайт.{0,80}(расположение на карте|отзыв|рейтинг)/i.test(text)
 }
 
 export function searchCandidateLimit(limit: number): number {
@@ -198,6 +198,7 @@ interface LeadData {
   source_provider?: string
   source_url?: string
   ai_status?: 'success' | 'fallback' | 'disabled'
+  ai_provider?: 'gemini' | 'openrouter' | 'none'
   address?: string
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim'
@@ -297,6 +298,28 @@ interface AiExtraction {
   reason: string
 }
 
+function parseAiExtraction(content: string, text: string): AiExtraction {
+  const jsonMatch = text.trim().match(/\{[\s\S]*\}/)
+  if (!jsonMatch) throw new Error('AI вернул не JSON')
+  const parsed = JSON.parse(jsonMatch[0])
+  const source = normalizeEvidence(content)
+  const lpr = Array.isArray(parsed.lpr) ? parsed.lpr.slice(0, 2).map((item: any) => ({
+    name: String(item.name || '').trim(),
+    position: String(item.position || 'Контактное лицо').trim(),
+    evidence: String(item.evidence || '').trim()
+  })).filter((item: any) => {
+    const quote = normalizeEvidence(item.evidence)
+    const name = normalizeEvidence(item.name)
+    return Boolean(name && quote && quote.includes(name) && source.includes(quote))
+  }) : []
+  return {
+    lpr,
+    business_size: ['small', 'medium', 'large'].includes(parsed.business_size) ? parsed.business_size : 'unknown',
+    wholesale: Boolean(parsed.wholesale),
+    reason: String(parsed.reason || '').slice(0, 300)
+  }
+}
+
 async function extractWithGemini(companyName: string, domain: string, content: string): Promise<AiExtraction | null> {
   if (!process.env.GEMINI_API_KEY) return null
   const model = genAI.getGenerativeModel(
@@ -316,26 +339,7 @@ async function extractWithGemini(companyName: string, domain: string, content: s
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const result = await model.generateContent(prompt)
-      const text = result.response.text().trim()
-      const jsonMatch = text.match(/\{[\s\S]*\}/)
-      if (!jsonMatch) throw new Error('AI вернул не JSON')
-      const parsed = JSON.parse(jsonMatch[0])
-      const source = normalizeEvidence(content)
-      const lpr = Array.isArray(parsed.lpr) ? parsed.lpr.slice(0, 2).map((item: any) => ({
-        name: String(item.name || '').trim(),
-        position: String(item.position || 'Контактное лицо').trim(),
-        evidence: String(item.evidence || '').trim()
-      })).filter((item: any) => {
-        const quote = normalizeEvidence(item.evidence)
-        const name = normalizeEvidence(item.name)
-        return Boolean(name && quote && quote.includes(name) && source.includes(quote))
-      }) : []
-      return {
-        lpr,
-        business_size: ['small', 'medium', 'large'].includes(parsed.business_size) ? parsed.business_size : 'unknown',
-        wholesale: Boolean(parsed.wholesale),
-        reason: String(parsed.reason || '').slice(0, 300)
-      }
+      return parseAiExtraction(content, result.response.text())
     } catch (err: any) {
       const msg = String(err?.message || err)
       const isRetryable = msg.includes('503') || msg.includes('429') || msg.includes('aborted')
@@ -348,6 +352,57 @@ async function extractWithGemini(companyName: string, domain: string, content: s
     }
   }
   return null
+}
+
+async function extractWithOpenRouter(prompt: string, content: string): Promise<AiExtraction | null> {
+  const apiKey = process.env.OPENROUTER_API_KEY
+  if (!apiKey) return null
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 60_000)
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': process.env.APP_URL || 'https://autolead-ai-production.up.railway.app',
+        'X-Title': 'AutoLead AI',
+      },
+      body: JSON.stringify({
+        model: process.env.OPENROUTER_MODEL || 'google/gemini-3.8-flash',
+        messages: [{ role: 'user', content: prompt }],
+        response_format: { type: 'json_object' },
+        temperature: 0.1,
+        max_completion_tokens: 1000,
+      }),
+      signal: controller.signal,
+    })
+    if (!response.ok) throw new Error(`OpenRouter HTTP ${response.status}: ${(await response.text()).slice(0, 120)}`)
+    const data: any = await response.json()
+    const text = data?.choices?.[0]?.message?.content
+    if (typeof text !== 'string' || !text.trim()) throw new Error('OpenRouter вернул пустой ответ')
+    return parseAiExtraction(content, text)
+  } catch (error: any) {
+    console.log(`  ⚠️ OpenRouter-извлечение не удалось (${String(error?.message || error).slice(0, 100)})`)
+    return null
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function extractWithLLM(companyName: string, domain: string, content: string): Promise<{ data: AiExtraction | null; provider: 'gemini' | 'openrouter' | 'none' }> {
+  if (process.env.GEMINI_API_KEY) {
+    const data = await extractWithGemini(companyName, domain, content)
+    if (data) return { data, provider: 'gemini' }
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    const prompt = 'Проанализируй текст сайта компании "' + companyName + '" (' + domain + ') и верни только JSON: ' +
+      '{"lpr":[{"name":"Фамилия Имя","position":"должность","evidence":"точная цитата"}],"business_size":"small|medium|large|unknown","wholesale":false,"reason":"почему это потенциальный покупатель"}. ' +
+      'Не выдумывай людей или цитаты. Текст сайта:\n' + content.slice(0, 8000)
+    const data = await extractWithOpenRouter(prompt, content)
+    if (data) return { data, provider: 'openrouter' }
+  }
+  return { data: null, provider: 'none' }
 }
 
 // --- Регэксп-извлечение ЛПР только при наличии имени и должности в тексте ---
@@ -545,7 +600,8 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
       const content = scrapeResult.markdown
 
       // Сначала пробуем AI-извлечение (если включено), при неудаче — регэкспы
-      const ai = useAI ? await extractWithGemini(company.company_name, company.domain, content) : null
+      const aiResult = useAI ? await extractWithLLM(company.company_name, company.domain, content) : { data: null, provider: 'none' as const }
+      const ai = aiResult.data
       const lpr = ai && ai.lpr.length > 0 ? ai.lpr : extractLPRRegex(content)
       const businessSize = ai ? ai.business_size : extractBusinessSizeRegex(content)
       const wholesale = ai ? ai.wholesale : hasWholesaleSignals(content)
@@ -581,6 +637,7 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         source_provider: 'Tavily',
         source_url: company.url,
         ai_status: useAI ? (ai ? 'success' : 'fallback') : 'disabled',
+        ai_provider: aiResult.provider,
         address,
         coordinates: geocoding ? { lat: geocoding.lat, lng: geocoding.lng } : undefined,
         coordinate_source: geocoding?.source,
