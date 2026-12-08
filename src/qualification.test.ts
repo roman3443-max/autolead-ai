@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isExcludedDomain, isLikelyDirectoryResult, searchCandidateLimit } from './pipeline'
+import { buildLeadSearchQueries, isExcludedDomain, isLikelyDirectoryResult, searchCandidateLimit } from './pipeline'
 
 test('каталоги компаний не проходят как официальные сайты', () => {
   assert.equal(isExcludedDomain('by.minsk.by'), true)
@@ -18,4 +18,11 @@ test('поиск запрашивает запас кандидатов до ф�
   assert.equal(searchCandidateLimit(1), 6)
   assert.equal(searchCandidateLimit(5), 15)
   assert.equal(searchCandidateLimit(20), 20)
+})
+
+test('поиск использует разные формулировки для резервного обнаружения', () => {
+  const queries = buildLeadSearchQueries('Екатеринбург', 'автосервис')
+  assert.equal(queries.length, 3)
+  assert.equal(new Set(queries).size, 3)
+  assert.ok(queries.every(query => query.includes('Екатеринбург') && query.includes('автосервис')))
 })
