@@ -903,6 +903,15 @@ export default function App() {
               <div className="col-span-2 sm:col-span-3">
                 <div className="label">Источник</div>
                 <div className="text-sm text-slate-200">{selectedLead.search_task_name || 'Ручной импорт'}</div>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="chip bg-slate-500/10 text-slate-300">{selectedLead.source_name || selectedLead.source_provider || 'Источник не указан'}</span>
+                  {(selectedLead.ai_status || selectedLead.llm_status) && (
+                    <span className={`chip ${selectedLead.ai_status === 'success' || selectedLead.llm_status === 'ok' ? 'bg-emerald-500/10 text-emerald-300' : selectedLead.ai_status === 'disabled' || selectedLead.llm_status === 'disabled' ? 'bg-slate-500/10 text-slate-400' : 'bg-amber-500/10 text-amber-300'}`}>
+                      LLM: {selectedLead.ai_status === 'success' || selectedLead.llm_status === 'ok' ? `проверено${selectedLead.ai_provider && selectedLead.ai_provider !== 'none' ? ` · ${selectedLead.ai_provider}` : ''}` : selectedLead.ai_status === 'disabled' || selectedLead.llm_status === 'disabled' ? 'отключено' : 'недоступно · использованы правила'}
+                    </span>
+                  )}
+                  {selectedLead.source_url && <a href={selectedLead.source_url} target="_blank" rel="noreferrer" className="text-indigo-300 hover:text-indigo-200">Открыть исходную страницу ↗</a>}
+                </div>
               </div>
             </div>
 
