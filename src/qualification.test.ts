@@ -10,8 +10,10 @@ test('каталоги компаний не проходят как офици�
   assert.equal(isExcludedDomain('companies.rbc.ru'), true)
   assert.equal(isExcludedDomain('focus.kontur.ru'), true)
   assert.equal(isExcludedDomain('orgpage.ru'), true)
+  assert.equal(isExcludedDomain('rfadres.ru'), true)
   assert.equal(isExcludedDomain('service-ekb.ru'), false)
   assert.equal(isLikelyDirectoryResult('unknown.example', 'ООО Ромашка — реквизиты, выписка из ЕГРЮЛ', ''), true)
+  assert.equal(isLikelyDirectoryResult('unknown.example', 'ООО Автосервис — адрес, телефон, сайт, расположение на карте', ''), true)
   assert.equal(isLikelyDirectoryResult('service-ekb.ru', 'Автосервис Ромашка — официальный сайт', 'Ремонт и обслуживание автомобилей'), false)
 })
 test('поиск запрашивает запас кандидатов до фильтрации агрегаторов', () => {
