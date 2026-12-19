@@ -634,36 +634,78 @@ export async function searchCompanies(city: string, industry: string, limit: num
   return []
 }
 
-async function scrapeCompanyPage(url: string): Promise<string | null> {
+interface ScrapedSitePage { url: string; content: string; links: string[] }
+
+async function scrapeCompanyPageWithLinks(url: string): Promise<ScrapedSitePage | null> {
   const apiKey = process.env.FIRECRAWL_API_KEY
   if (!apiKey) throw new Error('Firecrawl: ключ API не задан')
   const response = await fetch('https://api.firecrawl.dev/v2/scrape', {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, formats: ['markdown'], onlyMainContent: false }),
+    body: JSON.stringify({ url, formats: ['markdown', 'links'], onlyMainContent: false }),
     signal: AbortSignal.timeout(35_000),
   })
   if (!response.ok) throw new Error(`Firecrawl v2: HTTP ${response.status}`)
   const result = await response.json()
-  const markdown = result?.data?.markdown
-  return result?.success === true && typeof markdown === 'string' && markdown.trim() ? markdown : null
+  const data = result?.data
+  const content = data?.markdown
+  if (result?.success !== true || typeof content !== 'string' || !content.trim()) return null
+  return { url, content, links: Array.isArray(data?.links) ? data.links.filter((link: unknown) => typeof link === 'string') : [] }
+}
+
+async function scrapeCompanyPage(url: string): Promise<string | null> {
+  return (await scrapeCompanyPageWithLinks(url))?.content || null
+}
+
+function contactPageLinks(page: ScrapedSitePage, origin: URL): string[] {
+  const candidates = [...page.links]
+  for (const match of page.content.matchAll(/\[[^\]]*(?:контакт|contact|связаться|адрес|филиал)[^\]]*\]\(([^)]+)\)/gi)) {
+    candidates.push(match[1])
+  }
+  const found: string[] = []
+  for (const candidate of candidates) {
+    try {
+      const url = new URL(candidate, page.url)
+      if (!['https:', 'http:'].includes(url.protocol) || url.hostname !== origin.hostname) continue
+      if (!/(contact|kontakt|контакт|filial|филиал|address|адрес)/i.test(url.pathname + url.search)) continue
+      url.hash = ''
+      if (!found.includes(url.href)) found.push(url.href)
+    } catch { /* ignore malformed website links */ }
+  }
+  return found
 }
 
 export async function collectWebsiteContacts(domain: string) {
-  const clean = String(domain || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
-  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(clean)) throw new Error('Некорректный домен')
-  const pages: { url: string; content: string }[] = []
-  for (const suffix of ['', '/contacts', '/contact', '/kontakty', '/контакты']) {
-    const url = 'https://' + clean + suffix
-    try {
-      const content = await scrapeCompanyPage(url)
-      if (content) pages.push({ url, content })
-    } catch (error) {
-      console.warn('Contact page unavailable:', url, String(error).slice(0, 120))
-    }
-    if (pages.length >= 3) break
+  const raw = String(domain || '').trim()
+  const input = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw
+  let origin: URL
+  try { origin = new URL(input) } catch { throw new Error('Некорректный сайт') }
+  if (!['https:', 'http:'].includes(origin.protocol) || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(origin.hostname)) {
+    throw new Error('Некорректный домен')
   }
-  if (!pages.length) throw new Error('Не удалось прочитать сайт')
+  const pages: ScrapedSitePage[] = []
+  const attempted = new Set<string>()
+  const queue = [origin.origin + '/']
+  let lastError: unknown = null
+  while (queue.length && attempted.size < 6 && pages.length < 4) {
+    const url = queue.shift()!
+    if (attempted.has(url)) continue
+    attempted.add(url)
+    try {
+      const page = await scrapeCompanyPageWithLinks(url)
+      if (!page) continue
+      pages.push(page)
+      if (pages.length === 1) {
+        queue.push(...contactPageLinks(page, origin))
+        queue.push(...['/contacts', '/contact', '/kontakty', '/контакты'].map(suffix => origin.origin + suffix))
+      }
+    } catch (error) {
+      lastError = error
+      console.warn('Contact page unavailable:', url, String(error).slice(0, 120))
+      if (pages.length === 0 && origin.protocol === 'https:') queue.unshift('http://' + origin.host + '/')
+    }
+  }
+  if (!pages.length) throw new Error('Не удалось прочитать сайт: ' + String(lastError || 'пустой ответ'))
   return { ...extractSiteContacts(pages), pages_checked: pages.map(page => page.url) }
 }
 
