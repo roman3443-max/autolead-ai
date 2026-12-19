@@ -202,6 +202,7 @@ export function buildLeadSearchQueries(city: string, industry: string): string[]
 
 interface LeadData {
   phone?: string
+  contact_phones?: string[]
   social_sources?: { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[]
   company_name: string
   domain: string
@@ -732,6 +733,7 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         lpr_emails,
         email_source,
         phone: siteContacts.phones[0] || '',
+        contact_phones: siteContacts.phones,
         social_sources: siteContacts.social_sources,
         brands,
         matched_brands,
