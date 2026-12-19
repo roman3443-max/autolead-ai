@@ -411,6 +411,11 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 
 app.put('/api/leads/:id', async (req, res) => {
   const body: any = { ...req.body }
+  // Assignment changes affect another manager's workload. Until account-to-manager
+  // mapping is verified, only administrators may reassign leads via this endpoint.
+  if (Object.prototype.hasOwnProperty.call(body, 'assigned_manager_id') && (req as any).user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Назначение ответственного доступно только администратору' })
+  }
   // Доверенные поля меняются только соответствующими серверными процессами.
   const forbidden = getForbiddenLeadEditFields(body)
   if (forbidden.length) return res.status(403).json({ error: 'Изменение служебных или неизвестных полей запрещено', fields: forbidden })
