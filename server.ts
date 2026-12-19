@@ -407,6 +407,14 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 
 app.put('/api/leads/:id', async (req, res) => {
   const body: any = { ...req.body }
+  // Статус «Клиент» не является доказательством первой отгрузки.
+  // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
+  if (body.status === 'converted') {
+    const current = await db.leads.get(req.params.id)
+    if (!current || current.status !== 'converted') {
+      return res.status(409).json({ error: 'Клиент подтверждается только первой отгрузкой из учётной системы. Ручной перевод запрещён.' })
+    }
+  }
   if (body.status === 'contacted') {
     const current = await db.leads.get(req.params.id)
     if (current && current.status !== 'contacted') return res.status(409).json({ error: 'Зафиксируйте фактическую отправку КП в блоке «Результат контакта»' })
