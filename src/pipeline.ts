@@ -154,7 +154,7 @@ const EXCLUDED_DOMAINS = [
   'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
   'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
-  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz', 'rfadres.ru',
+  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz', 'rfadres.ru', 'nashaspravka.ru',
   '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
@@ -264,7 +264,7 @@ export async function getCoordinates(companyName: string, city: string, useGeoco
   if (cached?.source === 'nominatim') return cached
   if (!useGeocode) return undefined
 
-  const query = [address, companyName, city].filter(Boolean).join(', ')
+  const query = [address || companyName, city].filter(Boolean).join(', ')
   const result = await nominatimGeocode(query)
   if (!result) return undefined
 
@@ -456,8 +456,16 @@ function extractBrands(content: string, offeredBrands: string[] = []): string[] 
 }
 
 function extractAddress(content: string): string {
-  const match = content.match(/адрес[:\s]+(.+?)(?:\n|,|$)/i)
-  return match ? match[1].replace(/адрес[:\s]+/i, '').trim().slice(0, 120) : ''
+  const clean = content
+    .replace(/\[([^\]\n]+)\]\([^\n]*?\)/g, '$1')
+    .replace(/[*_\u200B\uFEFF]/gu, '')
+    .replace(/\u00a0/g, ' ')
+  const streetAddress = /(?:^|[\s,])((?:ул\.?|улица|проспект|пр-т|переулок|пер\.?|шоссе|бульвар|наб\.?)\s+[\p{L}\d][\p{L}\d .«»'-]{1,70}?,?\s+(?:д(?:ом)?\.?\s*)?\d{1,5}(?:[\/-]\d{1,5}|[а-яa-z](?![\p{L}\d])|[кcк]\s*\d{1,4})?)/iu
+  for (const line of clean.split('\n')) {
+    const match = line.match(streetAddress)
+    if (match) return match[1].trim()
+  }
+  return ''
 }
 
 // --- Скоринг ---
