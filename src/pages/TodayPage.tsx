@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Lead, STATUS_META } from '../lib/types'
-import { getWorkQueue } from '../lib/workQueue'
+import { groupLeadQueue } from '../lib/leadQueueGroups'
 import { assessLeadQuality } from '../lib/leadQuality'
 
 interface Props {
@@ -14,12 +14,14 @@ interface Props {
 
 export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGoLeads }: Props) {
   const [filter, setFilter] = useState<'all' | 'overdue' | 'new' | 'no_contact'>('all')
+  const [section, setSection] = useState<'ready' | 'review'>('ready')
   const now = Date.now()
-  const queue = useMemo(() => getWorkQueue(leads, now), [leads])
+  const groups = useMemo(() => groupLeadQueue(leads, now), [leads, now])
+  const queue = [...groups.ready, ...groups.review]
+  const selected = groups[section]
   const overdue = leads.filter(l => l.next_contact_at && new Date(l.next_contact_at).getTime() < now && !['converted', 'blacklisted', 'not_target'].includes(l.status)).length
-  const newCount = leads.filter(l => l.status === 'new').length
   const withoutContact = queue.filter(l => !l.phone && !(l.lpr_emails || []).length).length
-  const visible = queue.filter(lead => filter === 'all' ? true : filter === 'overdue' ? Boolean(lead.next_contact_at && new Date(lead.next_contact_at).getTime() < now) : filter === 'new' ? lead.status === 'new' : !lead.phone && !(lead.lpr_emails || []).length)
+  const visible = selected.filter(lead => filter === 'all' ? true : filter === 'overdue' ? Boolean(lead.next_contact_at && new Date(lead.next_contact_at).getTime() < now) : filter === 'new' ? lead.status === 'new' : !lead.phone && !(lead.lpr_emails || []).length)
   return <div className="space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-2xl font-extrabold text-white">Мой рабочий день</h1>
@@ -28,13 +30,14 @@ export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGo
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       {[
-        ['В очереди', queue.length], ['Просрочено', overdue], ['Новых', newCount], ['Без контактов', withoutContact]
+        ['Готовы к контакту', groups.ready.length], ['На проверке', groups.review.length], ['Просрочено', overdue], ['Без контактов', withoutContact]
       ].map(([label, count]) => <div key={label} className="card p-4"><div className="text-xs text-slate-400">{label}</div><div className="text-3xl font-bold mt-2 text-white">{loading ? '…' : count}</div></div>)}
     </div>
     <section className="card p-4 md:p-5 space-y-3">
-      <div className="flex justify-between gap-3 items-center"><h2 className="text-lg font-bold text-white">Очередь контактов</h2><button className="btn-ghost" onClick={onGoLeads}>Вся база</button></div>
+      <div className="flex justify-between gap-3 items-center"><h2 className="text-lg font-bold text-white">{section === 'ready' ? 'Готовы к контакту' : 'Требуют проверки'}</h2><button className="btn-ghost" onClick={onGoLeads}>Вся база</button></div>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Готовность компаний"><button type="button" aria-pressed={section === 'ready'} className={section === 'ready' ? 'btn-primary' : 'btn-ghost'} onClick={() => setSection('ready')}>Можно связываться ({groups.ready.length})</button><button type="button" aria-pressed={section === 'review'} className={section === 'review' ? 'btn-primary' : 'btn-ghost'} onClick={() => setSection('review')}>Проверить данные ({groups.review.length})</button></div>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Фильтр очереди">{([['all', 'Все'], ['overdue', 'Просрочено'], ['new', 'Новые'], ['no_contact', 'Без контактов']] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)} className={filter === id ? 'btn-primary' : 'btn-ghost'}>{label}</button>)}</div>
-      {visible.length === 0 && <p className="text-slate-400 text-sm py-8 text-center">{loading ? 'Загрузка компаний…' : 'Нет активных компаний. Запустите поиск или импортируйте базу.'}</p>}
+      {visible.length === 0 && <p className="text-slate-400 text-sm py-8 text-center">{loading ? 'Загрузка компаний…' : 'В этой очереди компаний нет. Переключите вкладку или запустите поиск.'}</p>}
       {visible.slice(0, 20).map(lead => {
         const timestamp = lead.next_contact_at ? new Date(lead.next_contact_at).getTime() : NaN
         const isOverdue = Number.isFinite(timestamp) && timestamp < now
