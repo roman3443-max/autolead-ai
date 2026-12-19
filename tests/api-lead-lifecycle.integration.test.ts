@@ -89,7 +89,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal((await outsider('PUT', journey, { comments: 'Чужое изменение' })).status, 403)
     assert.equal((await outsider('POST', journey + '/follow-up', { outcome: 'reached', note: 'Чужой звонок' })).status, 403)
     assert.equal((await outsider('POST', journey + '/generate-kp', { items: [] })).status, 403)
-    assert.equal((await outsider('GET', journey + '/pdf')).status, 403)
+    assert.equal((await outsider('GET', journey + '/pdf')).status, 404) // no document exists yet
     const outsiderList = await (await outsider('GET', '/api/leads')).json() as Array<{ id: string }>
     assert.ok(!outsiderList.some(item => item.id === 'journey-sto'))
     const ownerList = await (await request('GET', '/api/leads')).json() as Array<{ id: string }>
@@ -136,6 +136,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal(document.status, 200)
     assert.match(document.headers.get('content-type') || '', /text\/html/)
     assert.match(await document.text(), /Фильтр масляный/)
+    assert.equal((await outsider('GET', journey + '/pdf')).status, 403)
     const sent = await request('POST', journey + '/follow-up', {
       outcome: 'proposal_sent', note: 'КП отправлено клиенту по согласованному каналу',
       next_contact_at: '2026-12-24T10:00:00.000Z',
