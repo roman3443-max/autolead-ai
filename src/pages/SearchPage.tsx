@@ -9,7 +9,7 @@ interface Props {
   onRunTask: (task: SearchTask) => void
   onEditTask: (task: SearchTask) => void
   onDeleteTask: (task: SearchTask) => void
-  onGoLeads: () => void
+  onGoLeads: (city: string) => void
   onOpenSettings: () => void
 }
 
@@ -101,7 +101,7 @@ export default function SearchPage(p: Props) {
                   >
                     <Play size={13} /> Запустить
                   </button>
-                  <button onClick={() => p.onGoLeads()} className="btn-ghost !py-2 text-[13px]" title="Открыть базу лидов">
+                  <button onClick={() => p.onGoLeads(task.city)} className="btn-ghost !py-2 text-[13px]" title="Открыть базу лидов">
                     <ArrowRight size={13} /> Открыть лиды
                   </button>
                   <button onClick={() => p.onEditTask(task)} className="btn-ghost !py-2 !px-2.5" title="Изменить">
