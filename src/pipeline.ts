@@ -154,7 +154,7 @@ const EXCLUDED_DOMAINS = [
   'by.minsk.by', 'vse-taxi.com', 'ouuo.ru',
   'list-org.com', 'rusprofile.ru', 'sbis.ru', 'spark-interfax.ru', 'checko.ru',
   'audit-it.ru', 'zachestnyibiznes.ru', 'kartoteka.ru', 'companies.rbc.ru',
-  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz', 'rfadres.ru', 'nashaspravka.ru',
+  'focus.kontur.ru', 'orgpage.ru', 'kataloxy.ru', 'bizorg.su', 'all.biz', 'rfadres.ru', 'nashaspravka.ru', 'rubrikator.org', 'regtorg.ru',
   '2gis.ru', 'yandex.ru', 'yandex.com',
   'google.com', 'vk.com', 't.me', 'telegram.me', 'whatsapp.com', 'ok.ru',
   'wikipedia.org', 'youtube.com', 'facebook.com', 'instagram.com', 'aliexpress.com', 'ozon.ru', 'wildberries.ru'
@@ -162,7 +162,7 @@ const EXCLUDED_DOMAINS = [
 
 export function isExcludedDomain(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, '')
-  return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d) || host.includes(d))
+  return EXCLUDED_DOMAINS.some(d => host === d || host.endsWith('.' + d))
 }
 
 export function isLikelyDirectoryResult(hostname: string, title = '', snippet = ''): boolean {
@@ -232,7 +232,7 @@ async function acquireNominatimSlot(): Promise<() => void> {
   return release
 }
 
-async function nominatimGeocode(query: string): Promise<{ lat: number; lng: number } | null> {
+async function nominatimGeocode(query: string): Promise<{ lat: number; lng: number } | null | undefined> {
   const release = await acquireNominatimSlot()
   const ctrl = new AbortController()
   const timeout = setTimeout(() => ctrl.abort(), 12000)
@@ -241,16 +241,17 @@ async function nominatimGeocode(query: string): Promise<{ lat: number; lng: numb
       `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ru&q=${encodeURIComponent(query)}`,
       { headers: { 'User-Agent': 'autolead-ai/1.0 (lead generation tool)' }, signal: ctrl.signal }
     )
-    if (!res.ok) return null
+    if (!res.ok) return undefined
     const data: any = await res.json()
+    if (Array.isArray(data) && data.length === 0) return null
     if (Array.isArray(data) && data.length > 0) {
       const lat = Number(data[0].lat)
       const lng = Number(data[0].lon)
       if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng }
     }
-    return null
+    return undefined
   } catch {
-    return null
+    return undefined
   } finally {
     clearTimeout(timeout)
     release()
@@ -265,7 +266,15 @@ export async function getCoordinates(companyName: string, city: string, useGeoco
   if (!useGeocode) return undefined
 
   const query = [address || companyName, city].filter(Boolean).join(', ')
-  const result = await nominatimGeocode(query)
+  let result = await nominatimGeocode(query)
+  if (result === null && address) {
+    const normalizedAddress = address.trim()
+      .replace(/(^|\s)ул\.\s*/iu, '$1улица ')
+      .replace(/,?\s+д\.\s*(?=\d)/iu, ' ')
+      .replace(/,\s*(?=\d)/u, ' ')
+    const fallbackQuery = [normalizedAddress, city].filter(Boolean).join(', ')
+    if (fallbackQuery !== query) result = await nominatimGeocode(fallbackQuery)
+  }
   if (!result) return undefined
 
   const coordinates = { ...result, source: 'nominatim' as const }
