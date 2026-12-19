@@ -868,6 +868,18 @@ export default function App() {
                 </div>
               )}
             </div>
+            <div className="card !bg-ink-800/60 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div><h3 className="text-sm font-bold text-white">Следующее действие</h3><p className="text-xs text-slate-400 mt-1">Подготовьтесь к контакту и зафиксируйте результат ниже.</p></div>
+                <span className={selectedLead.next_contact_at && new Date(selectedLead.next_contact_at).getTime() < Date.now() ? 'text-rose-300 text-xs' : 'text-sky-300 text-xs'}>{selectedLead.next_contact_at ? new Date(selectedLead.next_contact_at).toLocaleString('ru-RU') : 'Не запланировано'}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
+                {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
+              </div>
+              <p className="text-xs text-slate-400">Гипотеза для первого разговора: {selectedLead.reason || 'Уточнить профиль закупок, основные бренды, текущих поставщиков и потребность в поставках.'}</p>
+              <p className="text-xs text-slate-500">Проверяйте факты и контакты по источникам. AI-оценка не является подтверждением закупочного потенциала.</p>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {[
                 ['Сайт', selectedLead.domain || '—'],
@@ -893,7 +905,7 @@ export default function App() {
                   onChange={e => handleStatusChange(selectedLead.id, e.target.value)}
                   className={`input !w-auto !py-1.5 !px-2.5 text-[12px] font-semibold !bg-ink-800 ${sm.color}`}
                 >
-                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={id === 'contacted' && selectedLead.status !== 'contacted'}>{m.label}</option>)}
+                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={(id === 'contacted' && selectedLead.status !== 'contacted') || (id === 'converted' && selectedLead.status !== 'converted')}>{m.label}</option>)}
                 </select>
               </div>
               <div>
