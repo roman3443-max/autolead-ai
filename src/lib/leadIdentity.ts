@@ -62,9 +62,12 @@ export function getLeadIdentityKeys(lead: LeadIdentityInput): LeadIdentityKey[] 
   const company = normalizeIdentityText(lead.company_name)
   const address = normalizeIdentityText(lead.address)
   const city = normalizeIdentityText(lead.city)
-  if (inn) keys.push({ kind: 'inn', value: inn, strength: 'strong' })
-  if (domain) keys.push({ kind: 'domain', value: domain, strength: 'strong' })
-  if (phone) keys.push({ kind: 'phone', value: phone, strength: 'strong' })
+  // A legal entity, website or call-centre number can belong to many branches.
+  // Never collapse distinct physical addresses on those shared identifiers.
+  const branch = city && address ? `|${city}|${address}` : ''
+  if (inn) keys.push({ kind: 'inn', value: inn + branch, strength: 'strong' })
+  if (domain) keys.push({ kind: 'domain', value: domain + branch, strength: 'strong' })
+  if (phone) keys.push({ kind: 'phone', value: phone + branch, strength: 'strong' })
   if (company && address && city) keys.push({ kind: 'company_address', value: `${company}|${address}|${city}`, strength: 'confirmed' })
   return keys
 }
