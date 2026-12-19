@@ -129,6 +129,8 @@ export default function App() {
   const [leadEditMode, setLeadEditMode] = useState(false)
   const [leadEditDraft, setLeadEditDraft] = useState<any>(null)
   const [leadSaveBusy, setLeadSaveBusy] = useState(false)
+  const [contactRefreshBusy, setContactRefreshBusy] = useState(false)
+  const [contactRefreshMessage, setContactRefreshMessage] = useState('')
   const [newComment, setNewComment] = useState('')
   const [followUpDraft, setFollowUpDraft] = useState({ date: '', note: '', outcome: '' })
   const [proposalSelection, setProposalSelection] = useState<Record<string, number>>({})
@@ -876,7 +878,23 @@ export default function App() {
               </div>
               <div className="flex flex-wrap gap-2">
                 {selectedLead.status === 'blacklisted' ? <span className="text-sm text-rose-300">Контакты запрещены. Не звонить и не писать.</span> : <>
-                  {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
+                  {selectedLead.domain && <button disabled={contactRefreshBusy} className="btn-ghost !py-1.5 text-xs" onClick={async () => {
+                  setContactRefreshBusy(true)
+                  setContactRefreshMessage('')
+                  try {
+                    const response = await apiFetch(`${API_URL}/api/leads/${encodeURIComponent(selectedLead.id)}/refresh-contacts`, { method: 'POST' })
+                    const data = await response.json()
+                    if (!response.ok) throw new Error(data.error || 'Ошибка поиска контактов')
+                    setSelectedLead(data.lead)
+                    setLeads(current => current.map(lead => lead.id === data.lead.id ? data.lead : lead))
+                    setContactRefreshMessage('Проверено страниц: ' + data.pages_checked.length + '. Телефонов найдено: ' + data.found.phones.length)
+                  } catch (error) {
+                    setContactRefreshMessage(error instanceof Error ? error.message : 'Ошибка поиска контактов')
+                  } finally { setContactRefreshBusy(false) }
+                }}>{contactRefreshBusy ? 'Проверяем сайт...' : 'Обновить контакты с сайта'}</button>}
+                {contactRefreshMessage && <span className="text-xs text-slate-400">{contactRefreshMessage}</span>}
+                {(selectedLead.social_sources || []).map((social, index) => <a key={index} href={social.url} target="_blank" rel="noopener noreferrer" className="btn-ghost !py-1.5 text-xs">{social.provider}</a>)}
+                {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
                   {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
                 </>}
               </div>
