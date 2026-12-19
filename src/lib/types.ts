@@ -79,6 +79,7 @@ export interface Lead {
   customer_role?: 'buyer' | 'supplier' | 'competitor' | 'other' | 'unknown'
   customer_role_evidence?: string
   phone?: string
+  contact_phones?: string[]
   source_type?: 'import' | 'search' | 'registry'
   source_name?: string
   ai_status?: 'success' | 'fallback' | 'disabled'
