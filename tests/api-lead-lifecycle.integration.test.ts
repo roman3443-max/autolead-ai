@@ -20,6 +20,8 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     const database = await import('../src/db/index')
     closeDb = database.closeDb
     await database.initDb()
+    await database.db.users.create({ email: 'ivanov@uralavtoopt.ru', name: 'Иванов', role: 'manager', password_hash: 'test' })
+    await database.db.users.create({ email: 'petrova@uralavtoopt.ru', name: 'Петрова', role: 'manager', password_hash: 'test' })
     await database.db.leads.create({
       id: 'integration-lead', company_name: 'Тестовая СТО', city: 'Екатеринбург',
       status: 'new', lead_score: 10,
