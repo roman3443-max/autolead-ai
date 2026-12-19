@@ -22,14 +22,23 @@ export function verifyToken(token: string): any | null {
 }
 
 // Express middleware: требует Bearer JWT для всех /api, кроме /api/auth/login
-export function authMiddleware(req: any, res: any, next: any) {
+export async function authMiddleware(req: any, res: any, next: any) {
   if (req.path === '/api/auth/login') return next()
   const header = String(req.headers.authorization || '')
   const token = header.startsWith('Bearer ') ? header.slice(7) : ''
   const payload = token ? verifyToken(token) : null
   if (!payload) return res.status(401).json({ error: 'Требуется вход' })
-  req.user = payload
-  next()
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : ''
+  if (!email) return res.status(401).json({ error: 'Недействительная учётная запись' })
+  try {
+    const user = await db.users.findByEmail(email)
+    if (!user || !['admin', 'manager'].includes(user.role)) return res.status(401).json({ error: 'Учётная запись недоступна' })
+    req.user = { email: user.email, role: user.role, name: user.name }
+    next()
+  } catch (error) {
+    console.error('Ошибка проверки пользователя:', error)
+    return res.status(503).json({ error: 'Невозможно проверить права пользователя' })
+  }
 }
 
 export function requireAdmin(req: any, res: any, next: any) {
