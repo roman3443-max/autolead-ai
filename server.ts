@@ -496,6 +496,14 @@ app.put('/api/leads/:id', async (req, res) => {
       return res.status(400).json({ error: 'Некорректное имя файла КП' })
     }
   }
+  if (body.status !== undefined) {
+    const current = await db.leads.get(req.params.id)
+    if (!current) return res.status(404).json({ error: 'Лид не найден' })
+    if (current.status !== body.status) {
+      body.status_history = [...(Array.isArray(current.status_history) ? current.status_history : []), { status: body.status, date: new Date().toLocaleString('ru-RU') }]
+    }
+    if (body.status === 'blacklisted') body.next_contact_at = null
+  }
   delete body.id
   let updated = await db.leads.update(req.params.id, body)
   if (!updated) return res.status(404).json({ error: 'Лид не найден' })
