@@ -1,5 +1,4 @@
 import { tavily } from '@tavily/core'
-import FirecrawlApp from '@mendable/firecrawl-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import fs from 'fs'
 import path from 'path'
@@ -18,7 +17,6 @@ if (fs.existsSync(envPath)) {
 
 // Инициализация API (ключи берутся из .env / переменных окружения)
 const tvly = tavily({ apiKey: process.env.TAVILY_API_KEY || '' })
-const firecrawlApp = new FirecrawlApp({ apiKey: process.env.FIRECRAWL_API_KEY || '' })
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '')
 
 const rootDir = process.cwd()
@@ -575,6 +573,21 @@ export async function searchCompanies(city: string, industry: string, limit: num
   return []
 }
 
+async function scrapeCompanyPage(url: string): Promise<string | null> {
+  const apiKey = process.env.FIRECRAWL_API_KEY
+  if (!apiKey) throw new Error('Firecrawl: ключ API не задан')
+  const response = await fetch('https://api.firecrawl.dev/v2/scrape', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, formats: ['markdown'], onlyMainContent: true }),
+    signal: AbortSignal.timeout(35_000),
+  })
+  if (!response.ok) throw new Error(`Firecrawl v2: HTTP ${response.status}`)
+  const result = await response.json()
+  const markdown = result?.data?.markdown
+  return result?.success === true && typeof markdown === 'string' && markdown.trim() ? markdown : null
+}
+
 // --- Этап 2: Обогащение данных через Firecrawl ---
 export async function enrichCompanyData(companies: any[], city: string, onProgress?: (processed: number, total: number) => void, options?: PipelineOptions) {
   console.log('🕷️ Обогащение данных...')
@@ -587,17 +600,12 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
   for (const [idx, company] of companies.entries()) {
     try {
       console.log(`   Парсинг ${company.domain}...`)
-      const scrapeResult = await firecrawlApp.scrapeUrl(company.url, {
-        formats: ['markdown'],
-        onlyMainContent: true
-      }) as any
-
-      if (!scrapeResult?.success || !scrapeResult.markdown) {
-        console.log(`  ⚠️ Не удалось спарсить ${company.domain}`)
+      const content = await scrapeCompanyPage(company.url)
+      if (!content) {
+        console.log(`  ⚠️ Firecrawl v2 вернул пустую страницу для ${company.domain}`)
+        onProgress?.(idx + 1, companies.length)
         continue
       }
-
-      const content = scrapeResult.markdown
 
       // Сначала пробуем AI-извлечение (если включено), при неудаче — регэкспы
       const aiResult = useAI ? await extractWithLLM(company.company_name, company.domain, content) : { data: null, provider: 'none' as const }
