@@ -12,6 +12,7 @@ import { inferAutomotiveOkved, registryCandidateToLead } from './src/lib/registr
 import { searchOsmAutomotive } from './src/lib/osmAdapter.ts'
 import { interleaveLeadSources } from './src/lib/sourceMix.ts'
 import { getForbiddenLeadEditFields } from './src/lib/leadEditPolicy.ts'
+import { canAccessLead } from './src/lib/leadOwnership.ts'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -161,7 +162,9 @@ app.post('/api/map/city-center', async (req, res) => {
 
 // ---------- leads ----------
 app.get('/api/leads', async (req, res) => {
-  res.json(await db.leads.list())
+  const leads = await db.leads.list()
+  const managers = await db.managers.list()
+  res.json(leads.filter((lead: any) => canAccessLead((req as any).user, lead, managers)))
 })
 
 app.post('/api/leads/geocode-missing', async (req, res) => {
@@ -362,6 +365,7 @@ app.get('/api/registry/import-runs', requireAdmin, async (req, res) => {
 app.post('/api/leads/:id/follow-up', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const body = req.body || {}
   if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
   let nextContactAt = lead.next_contact_at || null
@@ -410,6 +414,8 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 })
 
 app.put('/api/leads/:id', async (req, res) => {
+  const existingLead = await db.leads.get(req.params.id)
+  if (existingLead && !canAccessLead((req as any).user, existingLead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const body: any = { ...req.body }
   // Assignment changes affect another manager's workload. Until account-to-manager
   // mapping is verified, only administrators may reassign leads via this endpoint.
@@ -514,6 +520,7 @@ app.put('/api/leads/:id', async (req, res) => {
 app.post('/api/leads/:id/generate-kp', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
   if (lead.status === 'not_target' && !lead.pdf_file) {
     return res.status(409).json({ error: 'Сначала верните лид в рабочий статус, чтобы сформировать КП' })
@@ -570,6 +577,7 @@ app.post('/api/leads/:id/generate-kp', async (req, res) => {
 app.get('/api/leads/:id/pdf', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead?.pdf_file) return res.status(404).json({ error: 'КП не найдено' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const safeName = kpFileName(String(lead.pdf_file))
   if (!safeName) return res.status(404).json({ error: 'Файл не существует' })
   const content = await db.kp.get(safeName)
