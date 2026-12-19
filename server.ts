@@ -409,6 +409,9 @@ app.put('/api/leads/:id', async (req, res) => {
   const body: any = { ...req.body }
   // Статус «Клиент» не является доказательством первой отгрузки.
   // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
+  if (body.status !== undefined && !['new', 'in_progress', 'proposal_ready', 'contacted', 'converted', 'not_target', 'blacklisted'].includes(body.status)) {
+    return res.status(400).json({ error: 'Неизвестный статус лида' })
+  }
   if (body.status === 'converted') {
     const current = await db.leads.get(req.params.id)
     if (!current || current.status !== 'converted') {
