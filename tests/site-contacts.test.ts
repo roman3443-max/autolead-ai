@@ -14,3 +14,8 @@ test('extracts Kazan AutoImperiya phone numbers, VK and email from contact page'
   assert.equal(found.social_sources[0].url, 'https://vk.com/avtoservice_kazan')
   assert.match(found.social_sources[0].snippet || '', /kazan-servis.ru/)
 })
+
+test('extracts both AutoImpulse Yekaterinburg phones from header text', () => {
+  const found = extractSiteContacts([{url:'https://example.ru/',content:'АвтоИмпульс +7 (343) 372-22-62 8 (922) 209-22-62'}])
+  assert.deepEqual(found.phones, ['+73433722262', '+79222092262'])
+})
