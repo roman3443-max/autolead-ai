@@ -8,7 +8,7 @@ test('OSM adapter keeps provenance and excludes explicitly wrong-city results', 
     { type: 'node', id: 102, lat: 48.70, lon: 44.50, tags: { name: 'СТО Волгоград', shop: 'car_repair', 'addr:city': 'Волгоград' } },
     { type: 'way', id: 103, center: { lat: 56.83, lon: 60.62 }, tags: { name: 'Магазин деталей', shop: 'car_parts' } },
     { type: 'node', id: 104, lat: 56.83, lon: 60.62, tags: { name: 'СТО без города', shop: 'car_repair', 'addr:city': 'ЕКАТЕРИНБУРГ' } },
-    { type: 'node', id: 105, lat: 56.83, lon: 60.62, tags: { name: 'Без координат', shop: 'car_repair' } },
+    { type: 'node', id: 105, tags: { name: 'Без координат', shop: 'car_repair' } },
   ], 'Екатеринбург')
   assert.equal(records.length, 3)
   assert.ok(records.every(record => record.city.toLowerCase() === 'екатеринбург'))
