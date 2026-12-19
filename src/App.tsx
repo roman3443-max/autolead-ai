@@ -893,6 +893,7 @@ export default function App() {
                   } finally { setContactRefreshBusy(false) }
                 }}>{contactRefreshBusy ? 'Проверяем сайт...' : 'Обновить контакты с сайта'}</button>}
                 {contactRefreshMessage && <span className="text-xs text-slate-400">{contactRefreshMessage}</span>}
+                {(selectedLead.contact_phones || []).filter(phone => phone !== selectedLead.phone).map((phone, index) => <a key={index} href={'tel:' + phone.replace(/[^+\\d]/g, '')} className="btn-ghost !py-1.5 text-xs">{phone}</a>)}
                 {(selectedLead.social_sources || []).map((social, index) => <a key={index} href={social.url} target="_blank" rel="noopener noreferrer" className="btn-ghost !py-1.5 text-xs">{social.provider}</a>)}
                 {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
                   {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
