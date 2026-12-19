@@ -12,6 +12,8 @@ interface Props {
   statusFilter: string
   setStatusFilter: (v: string) => void
   filteredLeads: Lead[]
+  cityFilter: string
+  onClearCityFilter: () => void
   onOpenLead: (lead: Lead) => void
   onCopyLetter: (lead: Lead) => void
   onDownloadPDF: (lead: Lead) => void
@@ -154,6 +156,10 @@ export default function LeadsPage(p: Props) {
 
   return (
     <div className="space-y-6">
+      {p.cityFilter && <div className="flex items-center justify-between rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-200">
+        <span>Город: <strong>{p.cityFilter}</strong>. Показаны только лиды выбранного города.</span>
+        <button className="btn-ghost !py-1 text-xs" onClick={p.onClearCityFilter}>Все города</button>
+      </div>}
       {p.loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map(i => <StatSkeleton key={i} delay={i * 60} />)}
