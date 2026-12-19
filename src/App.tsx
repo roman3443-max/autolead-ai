@@ -875,8 +875,10 @@ export default function App() {
                 <span className={selectedLead.next_contact_at && new Date(selectedLead.next_contact_at).getTime() < Date.now() ? 'text-rose-300 text-xs' : 'text-sky-300 text-xs'}>{selectedLead.next_contact_at ? new Date(selectedLead.next_contact_at).toLocaleString('ru-RU') : 'Не запланировано'}</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
-                {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
+                {selectedLead.status === 'blacklisted' ? <span className="text-sm text-rose-300">Контакты запрещены. Не звонить и не писать.</span> : <>
+                  {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
+                  {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
+                </>}
               </div>
               <p className="text-xs text-slate-400">Гипотеза для первого разговора: {selectedLead.reason || 'Уточнить профиль закупок, основные бренды, текущих поставщиков и потребность в поставках.'}</p>
               <p className="text-xs text-slate-500">Проверяйте факты и контакты по источникам. AI-оценка не является подтверждением закупочного потенциала.</p>
