@@ -27,7 +27,9 @@ test('builds stable keys from strong identifiers and full outlet address', () =>
     inn: '7707083893', domain: 'https://www.example.ru', phone: '8 912 345-67-89',
     company_name: 'Авто Сервис', address: 'ул. Ленина, 10', city: 'Екатеринбург',
   }), [
-    'inn:7707083893', 'domain:example.ru', 'phone:79123456789',
+    'inn:7707083893|екатеринбург|ул ленина 10',
+    'domain:example.ru|екатеринбург|ул ленина 10',
+    'phone:79123456789|екатеринбург|ул ленина 10',
     'company_address:авто сервис|ул ленина 10|екатеринбург',
   ])
 })
