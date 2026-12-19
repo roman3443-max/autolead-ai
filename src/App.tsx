@@ -125,6 +125,7 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [cityFilter, setCityFilter] = useState('')
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null)
   const [leadEditMode, setLeadEditMode] = useState(false)
   const [leadEditDraft, setLeadEditDraft] = useState<any>(null)
@@ -735,6 +736,7 @@ export default function App() {
   // ---------- фильтр ----------
   const filteredLeads = useMemo(() => leads.filter(l => {
     if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (cityFilter && (l.city || '').trim().toLocaleLowerCase('ru-RU') !== cityFilter.trim().toLocaleLowerCase('ru-RU')) return false
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase()
     return (
@@ -747,7 +749,7 @@ export default function App() {
       (l.lpr_emails || []).some(e => e.toLowerCase().includes(q)) ||
       (l.brands || []).some(b => b.toLowerCase().includes(q))
     )
-  }), [leads, searchQuery, statusFilter])
+  }), [leads, searchQuery, statusFilter, cityFilter])
 
   const TITLES: Record<TabId, string> = {
     today: 'Мой рабочий день', search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
@@ -803,7 +805,7 @@ export default function App() {
             onRunTask={handleRunTask}
             onEditTask={(t) => setTaskForm({ ...t, scoring: t.scoring ? { ...t.scoring, weights: { ...t.scoring.weights, brands: Number(t.scoring.weights.brands || 0) + Number(t.scoring.weights.content || 0), content: 0 } } : null })}
             onDeleteTask={handleDeleteTask}
-            onGoLeads={() => setActiveTab('table')}
+            onGoLeads={(city) => { setCityFilter(city); setSearchQuery(''); setStatusFilter('all'); setActiveTab('table') }}
             onOpenSettings={openSettings}
           />
         )}
@@ -816,6 +818,8 @@ export default function App() {
             statusFilter={statusFilter}
             setStatusFilter={setStatusFilter}
             filteredLeads={filteredLeads}
+            cityFilter={cityFilter}
+            onClearCityFilter={() => setCityFilter('')}
             onOpenLead={handleOpenLead}
             onCopyLetter={handleCopyLetter}
             onDownloadPDF={handleDownloadPDF}
