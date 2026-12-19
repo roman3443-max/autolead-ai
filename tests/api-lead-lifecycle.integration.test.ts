@@ -31,7 +31,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
       server!.once('error', reject)
     })
     const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
-    const token = jwt.sign({ email: 'manager@example.test', role: 'manager' }, process.env.JWT_SECRET!)
+    const token = jwt.sign({ email: 'ivanov@uralavtoopt.ru', role: 'manager' }, process.env.JWT_SECRET!)
     const request = (method: string, route: string, body?: Record<string, unknown>) => fetch(base + route, {
       method,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -72,14 +72,28 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     const journey = '/api/leads/journey-sto'
     assert.equal((await request('PUT', journey, { assigned_manager_id: 'manager-2' })).status, 403)
     assert.equal((await database.db.leads.get('journey-sto')).assigned_manager_id ?? null, null)
-    const assigned = await adminRequest('PUT', journey, { assigned_manager_id: 'manager-1', status: 'in_progress' })
+    const assigned = await adminRequest('PUT', journey, { assigned_manager_id: 'mgr_1', status: 'in_progress' })
     assert.equal(assigned.status, 200)
     let current = await database.db.leads.get('journey-sto')
-    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.assigned_manager_id, 'mgr_1')
     assert.equal(current.status, 'in_progress')
     assert.equal((await request('PUT', journey, { assigned_manager_id: 'manager-2' })).status, 403)
-    assert.equal((await database.db.leads.get('journey-sto')).assigned_manager_id, 'manager-1')
+    assert.equal((await database.db.leads.get('journey-sto')).assigned_manager_id, 'mgr_1')
     assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
+    const outsiderToken = jwt.sign({ email: 'petrova@uralavtoopt.ru', role: 'manager' }, process.env.JWT_SECRET!)
+    const outsider = (method: string, route: string, body?: Record<string, unknown>) => fetch(base + route, {
+      method,
+      headers: { Authorization: 'Bearer ' + outsiderToken, 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+    assert.equal((await outsider('PUT', journey, { comments: 'Чужое изменение' })).status, 403)
+    assert.equal((await outsider('POST', journey + '/follow-up', { outcome: 'reached', note: 'Чужой звонок' })).status, 403)
+    assert.equal((await outsider('POST', journey + '/generate-kp', { items: [] })).status, 403)
+    assert.equal((await outsider('GET', journey + '/pdf')).status, 403)
+    const outsiderList = await (await outsider('GET', '/api/leads')).json() as Array<{ id: string }>
+    assert.ok(!outsiderList.some(item => item.id === 'journey-sto'))
+    const ownerList = await (await request('GET', '/api/leads')).json() as Array<{ id: string }>
+    assert.ok(ownerList.some(item => item.id === 'journey-sto'))
     const nextContact = '2026-12-22T09:30:00.000Z'
     const firstCall = await request('POST', journey + '/follow-up', {
       outcome: 'no_answer', note: 'Не ответили, повторить звонок',
@@ -90,7 +104,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal(current.next_contact_at, nextContact)
     assert.equal(current.activities[0].outcome, 'no_answer')
     assert.equal(current.activities[0].next_contact_at, nextContact)
-    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.assigned_manager_id, 'mgr_1')
     assert.equal(current.status, 'in_progress')
     assert.equal((await request('POST', journey + '/follow-up', { outcome: 'proposal_sent', note: 'КП отправлено' })).status, 409)
     assert.equal((await request('POST', journey + '/generate-kp', { items: [] })).status, 409)
@@ -132,7 +146,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal(current.activities[0].outcome, 'proposal_sent')
     assert.equal(current.activities[1].outcome, 'no_answer')
     assert.equal(current.status_history.at(-1).status, 'contacted')
-    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.assigned_manager_id, 'mgr_1')
     assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
     assert.equal((await request('PUT', journey, { status: 'converted' })).status, 409)
     const taskPayload = {
