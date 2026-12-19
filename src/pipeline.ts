@@ -1,3 +1,4 @@
+import { extractSiteContacts } from './lib/siteContacts.ts'
 import { tavily } from '@tavily/core'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import fs from 'fs'
@@ -636,13 +637,31 @@ async function scrapeCompanyPage(url: string): Promise<string | null> {
   const response = await fetch('https://api.firecrawl.dev/v2/scrape', {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, formats: ['markdown'], onlyMainContent: true }),
+    body: JSON.stringify({ url, formats: ['markdown'], onlyMainContent: false }),
     signal: AbortSignal.timeout(35_000),
   })
   if (!response.ok) throw new Error(`Firecrawl v2: HTTP ${response.status}`)
   const result = await response.json()
   const markdown = result?.data?.markdown
   return result?.success === true && typeof markdown === 'string' && markdown.trim() ? markdown : null
+}
+
+export async function collectWebsiteContacts(domain: string) {
+  const clean = String(domain || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(clean)) throw new Error('Некорректный домен')
+  const pages: { url: string; content: string }[] = []
+  for (const suffix of ['', '/contacts', '/contact', '/kontakty', '/контакты']) {
+    const url = 'https://' + clean + suffix
+    try {
+      const content = await scrapeCompanyPage(url)
+      if (content) pages.push({ url, content })
+    } catch (error) {
+      console.warn('Contact page unavailable:', url, String(error).slice(0, 120))
+    }
+    if (pages.length >= 3) break
+  }
+  if (!pages.length) throw new Error('Не удалось прочитать сайт')
+  return { ...extractSiteContacts(pages), pages_checked: pages.map(page => page.url) }
 }
 
 // --- Этап 2: Обогащение данных через Firecrawl ---
@@ -673,7 +692,8 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
       const reason = ai?.reason || ''
 
       // Email: только адреса из текста сайта; принадлежность ЛПР не предполагается.
-      const siteEmails = extractEmails(content)
+      const siteContacts = await collectWebsiteContacts(company.domain).catch(() => extractSiteContacts([{ url: company.url, content }]))
+      const siteEmails = [...new Set([...extractEmails(content), ...siteContacts.emails])]
       const lpr_emails = siteEmails
       const email_source = siteEmails.length > 0 ? 'website' : 'none'
 
@@ -709,6 +729,8 @@ export async function enrichCompanyData(companies: any[], city: string, onProgre
         lpr,
         lpr_emails,
         email_source,
+        phone: siteContacts.phones[0] || '',
+        social_sources: siteContacts.social_sources,
         brands,
         matched_brands,
         lead_score,
