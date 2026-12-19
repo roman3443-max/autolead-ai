@@ -413,6 +413,31 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   res.json(updated)
 })
 
+// Refresh factual contacts without touching ownership, scoring, or lifecycle.
+app.post('/api/leads/:id/refresh-contacts', async (req, res) => {
+  const lead = await db.leads.get(req.params.id)
+  if (!lead) return res.status(404).json({ error: 'Лид не найден' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке' })
+  if (!lead.domain) return res.status(400).json({ error: 'Не указан сайт компании' })
+  try {
+    const { collectWebsiteContacts } = await import('./src/pipeline.ts')
+    const found = await collectWebsiteContacts(lead.domain)
+    const emails = [...new Set([...(lead.lpr_emails || []), ...found.emails])]
+    const social = [...(lead.social_sources || [])]
+    for (const item of found.social_sources) if (!social.some((existing: any) => existing.url === item.url)) social.push(item)
+    const updated = await db.leads.update(lead.id, {
+      phone: lead.phone || found.phones[0] || '',
+      lpr_emails: emails,
+      email_source: found.emails.length ? 'website' : lead.email_source,
+      social_sources: social,
+    })
+    return res.json({ lead: updated, found: { phones: found.phones, emails: found.emails, social_sources: found.social_sources }, pages_checked: found.pages_checked })
+  } catch (error) {
+    console.error('Ошибка повторного поиска контактов:', error)
+    return res.status(502).json({ error: 'Не удалось прочитать контакты сайта. Данные карточки сохранены.' })
+  }
+})
+
 app.put('/api/leads/:id', async (req, res) => {
   const existingLead = await db.leads.get(req.params.id)
   if (existingLead && !canAccessLead((req as any).user, existingLead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
