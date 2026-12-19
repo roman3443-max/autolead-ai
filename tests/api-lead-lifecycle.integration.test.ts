@@ -164,20 +164,27 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
       industry: 'автосервис', limit: 5, use_ai: false, use_geocode: false,
       sources: ['osm'],
     }
-    const createdTaskResponse = await request('POST', '/api/search-tasks', taskPayload)
+    assert.equal((await request('POST', '/api/search-tasks', taskPayload)).status, 403)
+    assert.equal((await request('GET', '/api/search-tasks')).status, 403)
+    assert.equal((await request('POST', '/api/run-pipeline', { city: 'Екатеринбург' })).status, 403)
+    assert.equal((await request('GET', '/api/pipeline-status/unrelated-job')).status, 403)
+    const createdTaskResponse = await adminRequest('POST', '/api/search-tasks', taskPayload)
     assert.equal(createdTaskResponse.status, 200)
     const createdTask = await createdTaskResponse.json() as { id: string; city: string; sources: string[] }
     assert.equal(createdTask.city, 'Екатеринбург')
+    assert.equal((await request('PUT', '/api/search-tasks/' + createdTask.id, taskPayload)).status, 403)
+    assert.equal((await request('DELETE', '/api/search-tasks/' + createdTask.id)).status, 403)
+    assert.equal((await request('POST', '/api/search-tasks/' + createdTask.id + '/run')).status, 403)
     assert.deepEqual(createdTask.sources, ['osm'])
-    assert.equal((await request('POST', '/api/search-tasks', { ...taskPayload, limit: 100 })).status, 400)
-    const listedTasks = await (await request('GET', '/api/search-tasks')).json() as Array<{ id: string }>
+    assert.equal((await adminRequest('POST', '/api/search-tasks', { ...taskPayload, limit: 100 })).status, 400)
+    const listedTasks = await (await adminRequest('GET', '/api/search-tasks')).json() as Array<{ id: string }>
     assert.ok(listedTasks.some(task => task.id === createdTask.id))
-    const editedTaskResponse = await request('PUT', '/api/search-tasks/' + createdTask.id, {
+    const editedTaskResponse = await adminRequest('PUT', '/api/search-tasks/' + createdTask.id, {
       ...taskPayload, name: 'Поиск СТО Екатеринбург, уточнённый', limit: 10,
     })
     assert.equal(editedTaskResponse.status, 200)
     assert.equal((await database.db.tasks.get(createdTask.id)).limit, 10)
-    assert.equal((await request('DELETE', '/api/search-tasks/' + createdTask.id)).status, 200)
+    assert.equal((await adminRequest('DELETE', '/api/search-tasks/' + createdTask.id)).status, 200)
     assert.equal(await database.db.tasks.get(createdTask.id), null)
     const importPayload = {
       sourceName: 'Контрольный импорт', leads: [
