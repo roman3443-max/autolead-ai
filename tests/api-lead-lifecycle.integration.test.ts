@@ -54,6 +54,37 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal((await request('PUT', lead, { status: 'new' })).status, 409)
     assert.equal((await request('POST', lead + '/follow-up', { outcome: 'reached' })).status, 409)
     assert.equal((await request('POST', lead + '/generate-kp')).status, 409)
+    const taskPayload = {
+      name: 'Поиск СТО Екатеринбург', city: 'Екатеринбург',
+      industry: 'автосервис', limit: 5, use_ai: false, use_geocode: false,
+      sources: ['osm'],
+    }
+    const createdTaskResponse = await request('POST', '/api/search-tasks', taskPayload)
+    assert.equal(createdTaskResponse.status, 200)
+    const createdTask = await createdTaskResponse.json() as { id: string; city: string; sources: string[] }
+    assert.equal(createdTask.city, 'Екатеринбург')
+    assert.deepEqual(createdTask.sources, ['osm'])
+    assert.equal((await request('POST', '/api/search-tasks', { ...taskPayload, limit: 100 })).status, 400)
+    const listedTasks = await (await request('GET', '/api/search-tasks')).json() as Array<{ id: string }>
+    assert.ok(listedTasks.some(task => task.id === createdTask.id))
+    const editedTaskResponse = await request('PUT', '/api/search-tasks/' + createdTask.id, {
+      ...taskPayload, name: 'Поиск СТО Екатеринбург, уточнённый', limit: 10,
+    })
+    assert.equal(editedTaskResponse.status, 200)
+    assert.equal((await database.db.tasks.get(createdTask.id)).limit, 10)
+    assert.equal((await request('DELETE', '/api/search-tasks/' + createdTask.id)).status, 200)
+    assert.equal(await database.db.tasks.get(createdTask.id), null)
+    const importPayload = {
+      sourceName: 'Контрольный импорт', leads: [
+        { company_name: 'Тестовая СТО', city: 'Екатеринбург', domain: 'https://test-sto.example', industry: 'автосервис' },
+      ],
+    }
+    const importPreview = await request('POST', '/api/leads/import', { ...importPayload, dryRun: true })
+    assert.equal(importPreview.status, 200)
+    const previewData = await importPreview.json() as { dryRun: boolean; imported: number }
+    assert.equal(previewData.dryRun, true)
+    assert.equal(previewData.imported, 0)
+
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()))
     if (closeDb) await closeDb()
