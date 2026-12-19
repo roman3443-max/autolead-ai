@@ -201,6 +201,8 @@ export function buildLeadSearchQueries(city: string, industry: string): string[]
 // Email-паттерны не генерируем: сохраняем только адреса, найденные в источнике.
 
 interface LeadData {
+  phone?: string
+  social_sources?: { provider: 'VK' | 'Telegram'; url: string; title: string; snippet?: string }[]
   company_name: string
   domain: string
   city: string
