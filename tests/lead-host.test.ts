@@ -17,3 +17,9 @@ test('does not merge distinct subdomains without evidence of shared ownership', 
   assert.equal(canonicalLeadHost('https://service.example.ru'), 'service.example.ru')
   assert.equal(canonicalLeadHost('https://parts.example.ru'), 'parts.example.ru')
 })
+
+test('rejects private network, credentials and localhost scraper targets', () => {
+  for (const url of ['http://127.0.0.1/admin', 'http://192.168.1.1/', 'http://[::1]/', 'http://localhost/', 'https://user:pass@example.ru/', 'http://internal/']) {
+    assert.equal(canonicalLeadHost(url), null, url)
+  }
+})
