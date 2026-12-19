@@ -362,6 +362,7 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
   const body = req.body || {}
+  if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
   let nextContactAt = lead.next_contact_at || null
   let scheduleChanged = false
   if (Object.prototype.hasOwnProperty.call(body, 'next_contact_at')) {
@@ -376,12 +377,14 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   }
   const note = String(body.note || '').trim()
   if (note.length > 2000) return res.status(400).json({ error: 'Заметка не должна превышать 2000 символов' })
-  const allowedOutcomes = ['reached', 'no_answer', 'requested_quote', 'proposal_sent', 'not_interested', 'wrong_contact']
+  const allowedOutcomes = ['reached', 'no_answer', 'requested_quote', 'proposal_sent', 'not_interested', 'wrong_contact', 'do_not_contact']
   const outcome = String(body.outcome || '')
   if (outcome && !allowedOutcomes.includes(outcome)) return res.status(400).json({ error: 'Неизвестный результат контакта' })
   if (outcome === 'proposal_sent' && !lead.pdf_file) return res.status(409).json({ error: 'Сначала сформируйте КП, затем отметьте его отправку' })
   if (body.next_contact_at === undefined && !note && !outcome) return res.status(400).json({ error: 'Укажите результат контакта, дату или заметку' })
 
+  if (outcome === 'do_not_contact' && !note) return res.status(400).json({ error: 'Укажите основание запрета дальнейших контактов' })
+  if (outcome === 'do_not_contact') nextContactAt = null
   const activities = Array.isArray(lead.activities) ? [...lead.activities] : []
   if (note || scheduleChanged || outcome) {
     activities.unshift({
@@ -392,7 +395,7 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
       next_contact_at: nextContactAt,
     })
   }
-  const status = outcome === 'proposal_sent' ? 'contacted' : lead.status
+  const status = outcome === 'do_not_contact' ? 'blacklisted' : outcome === 'proposal_sent' ? 'contacted' : lead.status
   const status_history = status !== lead.status
     ? [...(Array.isArray(lead.status_history) ? lead.status_history : []), { status, date: new Date().toLocaleString('ru-RU') }]
     : lead.status_history
@@ -411,6 +414,12 @@ app.put('/api/leads/:id', async (req, res) => {
   // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
   if (body.status !== undefined && !['new', 'in_progress', 'proposal_ready', 'contacted', 'converted', 'not_target', 'blacklisted'].includes(body.status)) {
     return res.status(400).json({ error: 'Неизвестный статус лида' })
+  }
+  if (body.status && body.status !== 'blacklisted') {
+    const current = await db.leads.get(req.params.id)
+    if (current?.status === 'blacklisted') {
+      return res.status(409).json({ error: 'Снятие запрета контактов требует отдельной процедуры проверки' })
+    }
   }
   if (body.status === 'converted') {
     const current = await db.leads.get(req.params.id)
