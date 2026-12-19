@@ -54,6 +54,41 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal((await request('PUT', lead, { status: 'new' })).status, 409)
     assert.equal((await request('POST', lead + '/follow-up', { outcome: 'reached' })).status, 409)
     assert.equal((await request('POST', lead + '/generate-kp')).status, 409)
+    // Manager journey on a separate discovered workshop: assignment, contact, follow-up, KP gate.
+    await database.db.leads.create({
+      id: 'journey-sto', company_name: 'СТО Маршрут', city: 'Екатеринбург',
+      address: 'Ленина, 10', phone: '+73432000000',
+      source_provider: 'OSM', source_url: 'https://www.openstreetmap.org/node/101',
+      qualification_status: 'qualified', status: 'new', lead_score: 85,
+      status_history: [{ status: 'new', date: 'initial' }], activities: [],
+      lpr: [], lpr_emails: [], brands: [],
+    })
+    const journey = '/api/leads/journey-sto'
+    const assigned = await request('PUT', journey, { assigned_manager_id: 'manager-1', status: 'in_progress' })
+    assert.equal(assigned.status, 200)
+    let current = await database.db.leads.get('journey-sto')
+    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.status, 'in_progress')
+    assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
+    const nextContact = '2026-12-22T09:30:00.000Z'
+    const firstCall = await request('POST', journey + '/follow-up', {
+      outcome: 'no_answer', note: 'Не ответили, повторить звонок',
+      next_contact_at: nextContact,
+    })
+    assert.equal(firstCall.status, 200)
+    current = await database.db.leads.get('journey-sto')
+    assert.equal(current.next_contact_at, nextContact)
+    assert.equal(current.activities[0].outcome, 'no_answer')
+    assert.equal(current.activities[0].next_contact_at, nextContact)
+    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.status, 'in_progress')
+    assert.equal((await request('POST', journey + '/follow-up', { outcome: 'proposal_sent', note: 'КП отправлено' })).status, 409)
+    assert.equal((await request('POST', journey + '/generate-kp', { items: [] })).status, 409)
+    current = await database.db.leads.get('journey-sto')
+    assert.equal(current.status, 'in_progress')
+    assert.equal(current.pdf_file ?? null, null)
+    assert.equal(current.activities.length, 1)
+    assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
     const taskPayload = {
       name: 'Поиск СТО Екатеринбург', city: 'Екатеринбург',
       industry: 'автосервис', limit: 5, use_ai: false, use_geocode: false,
