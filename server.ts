@@ -30,7 +30,7 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS.join(',')
 
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin) || origin === 'https://autolead-1cmehbw64-roman3443-max.vercel.app') return callback(null, true)
+    if (!origin || allowedOrigins.includes(origin) || origin === 'https://autolead-1cmehbw64-roman3443-max.vercel.app' || origin === 'https://autolead-ai-git-codex-search-resilience-roman3443-max.vercel.app') return callback(null, true)
     callback(new Error('Not allowed by CORS'))
   },
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-token']
