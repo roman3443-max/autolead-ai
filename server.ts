@@ -11,6 +11,7 @@ import { prepareRegistryRecord } from './src/lib/registryImport.ts'
 import { inferAutomotiveOkved, registryCandidateToLead } from './src/lib/registrySearch.ts'
 import { searchOsmAutomotive } from './src/lib/osmAdapter.ts'
 import { interleaveLeadSources } from './src/lib/sourceMix.ts'
+import { getForbiddenLeadEditFields } from './src/lib/leadEditPolicy.ts'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -411,12 +412,7 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 app.put('/api/leads/:id', async (req, res) => {
   const body: any = { ...req.body }
   // Доверенные поля меняются только соответствующими серверными процессами.
-  const editableFields = new Set([
-    'company_name', 'inn', 'domain', 'city', 'industry', 'address', 'phone',
-    'lpr', 'lpr_emails', 'email_source', 'brands', 'business_size', 'wholesale',
-    'status', 'comments', 'sector_id', 'assigned_manager_id',
-  ])
-  const forbidden = Object.keys(body).filter(field => !editableFields.has(field))
+  const forbidden = getForbiddenLeadEditFields(body)
   if (forbidden.length) return res.status(403).json({ error: 'Изменение служебных или неизвестных полей запрещено', fields: forbidden })
   // Статус «Клиент» не является доказательством первой отгрузки.
   // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
