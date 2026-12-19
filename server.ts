@@ -410,6 +410,18 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
 
 app.put('/api/leads/:id', async (req, res) => {
   const body: any = { ...req.body }
+  // Доверенные поля меняются только соответствующими серверными процессами.
+  const protectedFields = [
+    'activities', 'status_history', 'next_contact_at', 'pdf_file', 'proposal_items',
+    'proposal_total', 'proposal_created_at', 'lead_score', 'lead_tier',
+    'score_breakdown', 'matched_skus', 'matched_brands', 'source_type',
+    'source_provider', 'source_url', 'source_name', 'source_title',
+    'source_snippet', 'qualification_status', 'ai_status', 'ai_provider',
+    'llm_status', 'llm_detail', 'identity_review_status', 'possible_duplicate_of',
+    'identity_match_reasons', 'organization_id', 'location_id',
+  ]
+  const forbidden = protectedFields.filter(field => Object.prototype.hasOwnProperty.call(body, field))
+  if (forbidden.length) return res.status(403).json({ error: 'Служебные поля нельзя изменять напрямую', fields: forbidden })
   // Статус «Клиент» не является доказательством первой отгрузки.
   // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
   if (body.status !== undefined && !['new', 'in_progress', 'proposal_ready', 'contacted', 'converted', 'not_target', 'blacklisted'].includes(body.status)) {
@@ -504,7 +516,8 @@ app.put('/api/leads/:id', async (req, res) => {
 app.post('/api/leads/:id/generate-kp', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
-  if (['not_target', 'blacklisted'].includes(lead.status) && !lead.pdf_file) {
+  if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
+  if (lead.status === 'not_target' && !lead.pdf_file) {
     return res.status(409).json({ error: 'Сначала верните лид в рабочий статус, чтобы сформировать КП' })
   }
   let stored = false
@@ -570,7 +583,7 @@ app.get('/api/leads/:id/pdf', async (req, res) => {
   res.send(content)
 })
 
-app.delete('/api/leads/:id', async (req, res) => {
+app.delete('/api/leads/:id', requireAdmin, async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
   if (lead.pdf_file) await db.kp.removeIfUnused(String(lead.pdf_file), lead.id)
