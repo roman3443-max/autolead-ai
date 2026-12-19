@@ -599,7 +599,7 @@ app.delete('/api/leads/:id', requireAdmin, async (req, res) => {
   res.json({ success: true })
 })
 
-app.post('/api/leads/rescore', async (req, res) => {
+app.post('/api/leads/rescore', requireAdmin, async (req, res) => {
   const leads = await db.leads.list()
   const supplier = (await db.settings.get('supplier_config')) || {}
   const catalog = getSupplierCatalog(supplier)
@@ -815,7 +815,7 @@ app.get('/api/supplier-config', async (req, res) => {
   })
 })
 
-app.put('/api/supplier-config', async (req, res) => {
+app.put('/api/supplier-config', requireAdmin, async (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (!name) return res.status(400).json({ error: 'Название компании обязательно' })
   const fields = ['contact', 'email', 'phone', 'website', 'inn', 'address', 'payment_terms', 'delivery', 'warranty', 'offer_validity', 'offer_text']
@@ -857,7 +857,7 @@ app.get('/api/scoring-config', async (req, res) => {
   })
 })
 
-app.put('/api/scoring-config', async (req, res) => {
+app.put('/api/scoring-config', requireAdmin, async (req, res) => {
   const b = req.body || {}
   const weights: any = {}
   for (const k of ['lpr', 'emails', 'brands', 'businessSize', 'wholesale', 'content']) {
