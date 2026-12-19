@@ -12,6 +12,8 @@ interface Props {
   statusFilter: string
   setStatusFilter: (v: string) => void
   filteredLeads: Lead[]
+  cityFilter: string
+  onClearCityFilter: () => void
   onOpenLead: (lead: Lead) => void
   onCopyLetter: (lead: Lead) => void
   onDownloadPDF: (lead: Lead) => void
@@ -50,6 +52,7 @@ function parseLeadCsv(input: string): any[] {
   const headers = records[0].map(normalize)
   const aliases: Record<string, string[]> = {
     company_name: ['company_name', 'company name', 'company', 'компания', 'название компании', 'организация', 'название организации'],
+    inn: ['inn', 'инн'],
     domain: ['domain', 'website', 'site', 'url', 'сайт', 'веб-сайт'],
     city: ['city', 'город', 'населенный пункт'],
     industry: ['industry', 'activity', 'вид деятельности', 'отрасль', 'сфера деятельности'],
@@ -70,7 +73,7 @@ function parseLeadCsv(input: string): any[] {
     const value = (key: string) => indexes[key] < 0 ? '' : String(record[indexes[key]] || '').trim()
     const numberOrUndefined = (raw: string) => raw ? Number(raw.replace(',', '.')) : undefined
     return {
-      company_name: value('company_name'), domain: value('domain'), city: value('city'),
+      company_name: value('company_name'), inn: value('inn'), domain: value('domain'), city: value('city'),
       industry: value('industry'), address: value('address'), phone: value('phone'), email: value('email'),
       brands: value('brands'), lpr_name: value('lpr_name'), lpr_position: value('lpr_position'),
       lat: numberOrUndefined(value('lat')), lng: numberOrUndefined(value('lng')),
@@ -153,6 +156,10 @@ export default function LeadsPage(p: Props) {
 
   return (
     <div className="space-y-6">
+      {p.cityFilter && <div className="flex items-center justify-between rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-200">
+        <span>Город: <strong>{p.cityFilter}</strong>. Показаны только лиды выбранного города.</span>
+        <button className="btn-ghost !py-1 text-xs" onClick={p.onClearCityFilter}>Все города</button>
+      </div>}
       {p.loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map(i => <StatSkeleton key={i} delay={i * 60} />)}
@@ -269,7 +276,7 @@ export default function LeadsPage(p: Props) {
             </button>
             <input ref={fileInput} type="file" accept=".csv,text/csv" onChange={e => void handleImportFile(e.target.files?.[0])} className="hidden" />
             <button onClick={() => {
-              const csv = '\uFEFFКомпания;Сайт;Город;Вид деятельности;Адрес;Телефон;Email;Бренды;ЛПР;Должность;Широта;Долгота\r\nАвтоСервис;example.ru;Екатеринбург;СТО;Ленина 1;+7 900 000-00-00;info@example.ru;Bosch;Иван Иванов;Директор;56.838;60.597'
+              const csv = '\uFEFFКомпания;ИНН;Сайт;Город;Вид деятельности;Адрес;Телефон;Email;Бренды;ЛПР;Должность;Широта;Долгота\r\nАвтоСервис;7707083893;example.ru;Екатеринбург;СТО;Ленина 1;+7 900 000-00-00;info@example.ru;Bosch;Иван Иванов;Директор;56.838;60.597'
               const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
               const a = document.createElement('a'); a.href = url; a.download = 'шаблон_импорта_лидов.csv'
               document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url)
@@ -381,7 +388,7 @@ export default function LeadsPage(p: Props) {
                           onChange={e => p.onStatusChange(lead.id, e.target.value)}
                           className={`rounded-lg border border-line bg-ink-800 px-2.5 py-1.5 text-[12px] font-semibold outline-none cursor-pointer transition-colors hover:border-slate-600 ${sm.color}`}
                         >
-                          {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
+                          {Object.entries(STATUS_META).filter(([id]) => id !== 'converted' || lead.status === 'converted').map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
                         </select>
                       </td>
                       <td className="td !pr-4">
@@ -414,10 +421,10 @@ export default function LeadsPage(p: Props) {
         {importPreview && (
           <div className="space-y-4">
             <p className="text-sm text-slate-400">Файл: <span className="text-slate-200">{importSource}</span>. Импортируем с пересчётом скоринга и проверкой дублей.</p>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
               {[
                 ['Строк', importPreview.total], ['К импорту', importPreview.importable],
-                ['Дубли', importPreview.duplicates], ['Ошибки', importPreview.invalid],
+                ['Дубли', importPreview.duplicates], ['Возможные дубли', importPreview.possibleDuplicates || 0], ['Ошибки', importPreview.invalid],
                 ['Неполные', importPreview.needsReview || 0],
               ].map(([label, value]) => (
                 <div key={label} className="card !bg-ink-800/60 p-3">

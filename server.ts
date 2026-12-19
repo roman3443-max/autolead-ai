@@ -2,9 +2,17 @@ import express from 'express'
 import cors from 'cors'
 import path from 'path'
 import { runPipeline, generateKP, rescoreLead, loadSearchDefaults, loadCatalog, matchCatalogItems, getCoordinates } from './src/pipeline.ts'
-import { db, initDb, closeDb, dbMode } from './src/db/index.ts'
+import { db, initDb, closeDb, dbMode, ping } from './src/db/index.ts'
 import { authMiddleware, loginHandler, requireAdmin, assertAuthConfig } from './src/auth.ts'
 import { orphanedRunningSearchTasks } from './src/lib/searchTaskRecovery.ts'
+import { emptyPipelineOutcome } from './src/lib/pipelineOutcome.ts'
+import { classifyLeadIdentity, getLeadAutomaticDedupeKeys, normalizeDomain, normalizeInn } from './src/lib/leadIdentity.ts'
+import { prepareRegistryRecord } from './src/lib/registryImport.ts'
+import { inferAutomotiveOkved, registryCandidateToLead } from './src/lib/registrySearch.ts'
+import { searchOsmAutomotive } from './src/lib/osmAdapter.ts'
+import { interleaveLeadSources } from './src/lib/sourceMix.ts'
+import { getForbiddenLeadEditFields } from './src/lib/leadEditPolicy.ts'
+import { canAccessLead } from './src/lib/leadOwnership.ts'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -22,7 +30,7 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS.join(',')
 
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true)
+    if (!origin || allowedOrigins.includes(origin) || origin === 'https://autolead-1cmehbw64-roman3443-max.vercel.app' || origin === 'https://autolead-ai-git-codex-search-resilience-roman3443-max.vercel.app') return callback(null, true)
     callback(new Error('Not allowed by CORS'))
   },
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-token']
@@ -60,26 +68,11 @@ function getSupplierCatalog(profile: any = {}) {
   }
 }
 function normalizeLeadDomain(value: unknown): string {
-  const raw = String(value || '').trim()
-  if (!raw) return ''
-  try {
-    const url = new URL(raw.includes('://') ? raw : `https://${raw}`)
-    const host = url.hostname.toLowerCase().replace(/^www\./, '')
-    return host.includes('.') || host === 'localhost' ? host : ''
-  } catch { return '' }
-}
-
-function normalizeLeadText(value: unknown): string {
-  return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+  return normalizeDomain(value)
 }
 
 function getLeadDedupeKeys(lead: any): string[] {
-  const keys: string[] = []
-  const domain = normalizeLeadDomain(lead.domain)
-  if (domain) keys.push(`domain:${domain}`)
-  const company = normalizeLeadText(lead.company_name)
-  if (company) keys.push(`company:${company}|city:${normalizeLeadText(lead.city)}`)
-  return keys
+  return getLeadAutomaticDedupeKeys(lead)
 }
 function hasValidCoordinates(coordinates: any): boolean {
   if (!coordinates || coordinates.lat === '' || coordinates.lng === '' || coordinates.lat === null || coordinates.lng === null) return false
@@ -122,7 +115,31 @@ const kpFileName = (fileName: any): string | null => {
 
 // ---------- auth ----------
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true })
+  res.json({ ok: true, service: 'autolead-ai' })
+})
+
+// Public readiness exposes only boolean health flags, never key values.
+app.get('/api/ready', async (_req, res) => {
+  const databaseReady = await ping().catch(() => false)
+  const integrations = {
+    tavily: Boolean(process.env.TAVILY_API_KEY),
+    firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
+    llm: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
+    llm_providers: {
+      openai: Boolean(process.env.OPENAI_API_KEY),
+      gemini: Boolean(process.env.GEMINI_API_KEY),
+      openrouter: Boolean(process.env.OPENROUTER_API_KEY),
+    },
+    overpass: Boolean(process.env.OVERPASS_URL),
+  }
+  const criticalIntegrationsReady = integrations.tavily && integrations.firecrawl && integrations.llm
+  const ready = databaseReady && dbMode() === 'pg' && criticalIntegrationsReady
+  res.status(ready ? 200 : 503).json({
+    ready,
+    storage: dbMode(),
+    database: databaseReady ? 'connected' : 'unavailable',
+    integrations,
+  })
 })
 
 app.post('/api/auth/login', loginHandler)
@@ -145,10 +162,12 @@ app.post('/api/map/city-center', async (req, res) => {
 
 // ---------- leads ----------
 app.get('/api/leads', async (req, res) => {
-  res.json(await db.leads.list())
+  const leads = await db.leads.list()
+  const managers = await db.managers.list()
+  res.json(leads.filter((lead: any) => canAccessLead((req as any).user, lead, managers)))
 })
 
-app.post('/api/leads/geocode-missing', async (req, res) => {
+app.post('/api/leads/geocode-missing', requireAdmin, async (req, res) => {
   const rawIds = req.body?.leadIds
   if (!Array.isArray(rawIds) || rawIds.length === 0) return res.status(400).json({ error: 'Не выбраны лиды для поиска координат' })
   if (rawIds.length > 50) return res.status(400).json({ error: 'За один запуск можно обработать не более 50 лидов' })
@@ -187,7 +206,7 @@ app.post('/api/leads/geocode-missing', async (req, res) => {
   }
 })
 
-app.post('/api/leads/import', async (req, res) => {
+app.post('/api/leads/import', requireAdmin, async (req, res) => {
   const rows = req.body?.leads
   if (!Array.isArray(rows) || rows.length === 0) return res.status(400).json({ error: 'В CSV нет строк для импорта' })
   if (rows.length > 1000) return res.status(400).json({ error: 'За один раз можно импортировать не более 1000 строк' })
@@ -195,6 +214,7 @@ app.post('/api/leads/import', async (req, res) => {
   const sourceName = String(req.body?.sourceName || 'Внешняя база').trim().slice(0, 120)
   try {
     const existingLeads = await db.leads.list()
+    const identityUniverse = [...existingLeads]
     const knownKeys = new Set(existingLeads.flatMap((lead: any) => getLeadDedupeKeys(lead)))
     const supplier = (await db.settings.get('supplier_config')) || {}
     const catalog = getSupplierCatalog(supplier)
@@ -205,6 +225,7 @@ app.post('/api/leads/import', async (req, res) => {
     let imported = 0
     let importable = 0
     let duplicates = 0
+    let possibleDuplicates = 0
     let needsReview = 0
 
     for (const [index, raw] of rows.entries()) {
@@ -214,6 +235,8 @@ app.post('/api/leads/import', async (req, res) => {
         continue
       }
       const domain = normalizeLeadDomain(raw?.domain || raw?.website)
+      const rawInn = String(raw?.inn || '').trim()
+      const inn = rawInn ? normalizeInn(rawInn) : ''
       const city = String(raw?.city || '').trim().slice(0, 100)
       const industry = String(raw?.industry || '').trim().slice(0, 120)
       const phone = String(raw?.phone || '').trim().slice(0, 80)
@@ -227,7 +250,7 @@ app.post('/api/leads/import', async (req, res) => {
       const lat = Number(raw?.lat), lng = Number(raw?.lng)
       const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
       const lead: any = {
-        company_name, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
+        company_name, inn, domain, city, industry, address: String(raw?.address || '').trim().slice(0, 250),
         phone,
         coordinates: hasCoordinates ? { lat, lng } : undefined,
         coordinate_source: hasCoordinates ? 'import' : undefined,
@@ -239,6 +262,7 @@ app.post('/api/leads/import', async (req, res) => {
       }
       const qualityWarnings: string[] = []
       if (!city) qualityWarnings.push('не указан город')
+      if (rawInn && !inn) qualityWarnings.push('ИНН не прошёл проверку контрольного числа')
       if (!industry) qualityWarnings.push('не указан вид деятельности')
       if (!domain) qualityWarnings.push('не указан сайт')
       if (!phone && !lpr_emails.length) qualityWarnings.push('нет телефона и email')
@@ -247,11 +271,20 @@ app.post('/api/leads/import', async (req, res) => {
       if (!brands.length) qualityWarnings.push('не указаны бренды')
       if (!hasCoordinates) qualityWarnings.push(String(raw?.lat ?? '').trim() || String(raw?.lng ?? '').trim() ? 'координаты некорректны' : 'нет координат для карты')
       const keys = getLeadDedupeKeys(lead)
-      if (keys.some(key => knownKeys.has(key))) {
+      const identityMatch = classifyLeadIdentity(lead, identityUniverse)
+      if (identityMatch.kind === 'duplicate' || keys.some(key => knownKeys.has(key))) {
         duplicates++
         if (duplicatePreview.length < 20) duplicatePreview.push({ row: index + 1, company_name, domain, city })
         keys.forEach(key => knownKeys.add(key))
         continue
+      }
+      if (identityMatch.kind === 'possible_duplicate') {
+        possibleDuplicates++
+        lead.qualification_status = 'needs_review'
+        lead.identity_review_status = 'possible_duplicate'
+        lead.possible_duplicate_of = identityMatch.matchedLeadId
+        lead.identity_match_reasons = identityMatch.reasons
+        qualityWarnings.push('возможный дубль: требуется проверка')
       }
       const scored = rescoreLead(lead, scoring, catalog)
       importable++
@@ -264,18 +297,77 @@ app.post('/api/leads/import', async (req, res) => {
         await assignLeadToKnownSector(importedLead)
         imported++
       }
+      identityUniverse.push(lead)
       keys.forEach(key => knownKeys.add(key))
     }
-    res.json({ dryRun, total: rows.length, importable, imported, duplicates, invalid: invalidRows.length, needsReview, newPreview, duplicatePreview, invalidRows })
+    res.json({ dryRun, total: rows.length, importable, imported, duplicates, possibleDuplicates, invalid: invalidRows.length, needsReview, newPreview, duplicatePreview, invalidRows })
   } catch (error) {
     console.error('❌ Ошибка импорта лидов:', error)
     res.status(500).json({ error: 'Не удалось обработать файл импорта' })
   }
 })
+
+// ---------- registry ingestion (admin) ----------
+app.post('/api/registry/import', requireAdmin, async (req, res) => {
+  const provider = String(req.body?.provider || '').trim().toLowerCase()
+  const records = req.body?.records
+  const dryRun = req.body?.dryRun === true
+  if (!Array.isArray(records) || records.length === 0) return res.status(400).json({ error: 'Нет записей для импорта' })
+  if (records.length > 1000) return res.status(400).json({ error: 'За один запуск можно обработать не более 1000 записей' })
+  const run = {
+    id: `registry_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    provider,
+    status: 'running',
+    dry_run: dryRun,
+    started_at: new Date().toISOString(),
+    total: records.length,
+    valid: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    invalid: 0,
+    errors: [] as { row: number; external_id?: string; error: string }[],
+  }
+  try {
+    for (const [index, raw] of records.entries()) {
+      try {
+        const prepared = prepareRegistryRecord(provider, raw || {})
+        run.valid++
+        if (dryRun) {
+          continue
+        }
+        const outcome = await db.registry.upsert(prepared)
+        run[outcome]++
+      } catch (error: any) {
+        run.invalid++
+        if (run.errors.length < 50) {
+          run.errors.push({ row: index + 1, external_id: String(raw?.external_id || '').slice(0, 200) || undefined, error: String(error?.message || error) })
+        }
+      }
+    }
+    run.status = run.invalid === records.length ? 'error' : 'done'
+    Object.assign(run, { finished_at: new Date().toISOString() })
+    await db.registry.saveRun(run)
+    res.status(run.status === 'error' ? 422 : 200).json(run)
+  } catch (error) {
+    console.error('❌ Ошибка загрузки реестра:', error)
+    Object.assign(run, { status: 'error', finished_at: new Date().toISOString(), fatal_error: 'Не удалось сохранить данные реестра' })
+    await db.registry.saveRun(run).catch(() => {})
+    res.status(500).json(run)
+  }
+})
+
+app.get('/api/registry/import-runs', requireAdmin, async (req, res) => {
+  const limit = Number.parseInt(String(req.query.limit || '20'), 10)
+  res.json(await db.registry.listRuns(limit))
+})
+
 app.post('/api/leads/:id/follow-up', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const body = req.body || {}
+  if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
   let nextContactAt = lead.next_contact_at || null
   let scheduleChanged = false
   if (Object.prototype.hasOwnProperty.call(body, 'next_contact_at')) {
@@ -290,12 +382,14 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   }
   const note = String(body.note || '').trim()
   if (note.length > 2000) return res.status(400).json({ error: 'Заметка не должна превышать 2000 символов' })
-  const allowedOutcomes = ['reached', 'no_answer', 'requested_quote', 'proposal_sent', 'not_interested', 'wrong_contact']
+  const allowedOutcomes = ['reached', 'no_answer', 'requested_quote', 'proposal_sent', 'not_interested', 'wrong_contact', 'do_not_contact']
   const outcome = String(body.outcome || '')
   if (outcome && !allowedOutcomes.includes(outcome)) return res.status(400).json({ error: 'Неизвестный результат контакта' })
   if (outcome === 'proposal_sent' && !lead.pdf_file) return res.status(409).json({ error: 'Сначала сформируйте КП, затем отметьте его отправку' })
   if (body.next_contact_at === undefined && !note && !outcome) return res.status(400).json({ error: 'Укажите результат контакта, дату или заметку' })
 
+  if (outcome === 'do_not_contact' && !note) return res.status(400).json({ error: 'Укажите основание запрета дальнейших контактов' })
+  if (outcome === 'do_not_contact') nextContactAt = null
   const activities = Array.isArray(lead.activities) ? [...lead.activities] : []
   if (note || scheduleChanged || outcome) {
     activities.unshift({
@@ -306,7 +400,7 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
       next_contact_at: nextContactAt,
     })
   }
-  const status = outcome === 'proposal_sent' ? 'contacted' : lead.status
+  const status = outcome === 'do_not_contact' ? 'blacklisted' : outcome === 'proposal_sent' ? 'contacted' : lead.status
   const status_history = status !== lead.status
     ? [...(Array.isArray(lead.status_history) ? lead.status_history : []), { status, date: new Date().toLocaleString('ru-RU') }]
     : lead.status_history
@@ -319,8 +413,61 @@ app.post('/api/leads/:id/follow-up', async (req, res) => {
   res.json(updated)
 })
 
+// Refresh factual contacts without touching ownership, scoring, or lifecycle.
+app.post('/api/leads/:id/refresh-contacts', async (req, res) => {
+  const lead = await db.leads.get(req.params.id)
+  if (!lead) return res.status(404).json({ error: 'Лид не найден' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке' })
+  if (!lead.domain) return res.status(400).json({ error: 'Не указан сайт компании' })
+  try {
+    const { collectWebsiteContacts } = await import('./src/pipeline.ts')
+    const found = await collectWebsiteContacts(lead.domain)
+    const emails = [...new Set([...(lead.lpr_emails || []), ...found.emails])]
+    const social = [...(lead.social_sources || [])]
+    for (const item of found.social_sources) if (!social.some((existing: any) => existing.url === item.url)) social.push(item)
+    const updated = await db.leads.update(lead.id, {
+      phone: lead.phone || found.phones[0] || '',
+      contact_phones: [...new Set([...(lead.contact_phones || []), ...(lead.phone ? [lead.phone] : []), ...found.phones])],
+      lpr_emails: emails,
+      email_source: found.emails.length ? 'website' : lead.email_source,
+      social_sources: social,
+    })
+    return res.json({ lead: updated, found: { phones: found.phones, emails: found.emails, social_sources: found.social_sources }, pages_checked: found.pages_checked })
+  } catch (error) {
+    console.error('Ошибка повторного поиска контактов:', error)
+    return res.status(502).json({ error: 'Не удалось прочитать контакты сайта. Данные карточки сохранены.' })
+  }
+})
+
 app.put('/api/leads/:id', async (req, res) => {
+  const existingLead = await db.leads.get(req.params.id)
+  if (existingLead && !canAccessLead((req as any).user, existingLead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const body: any = { ...req.body }
+  // Assignment changes affect another manager's workload. Until account-to-manager
+  // mapping is verified, only administrators may reassign leads via this endpoint.
+  if (Object.prototype.hasOwnProperty.call(body, 'assigned_manager_id') && (req as any).user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Назначение ответственного доступно только администратору' })
+  }
+  // Доверенные поля меняются только соответствующими серверными процессами.
+  const forbidden = getForbiddenLeadEditFields(body)
+  if (forbidden.length) return res.status(403).json({ error: 'Изменение служебных или неизвестных полей запрещено', fields: forbidden })
+  // Статус «Клиент» не является доказательством первой отгрузки.
+  // До появления доверенной интеграции с учётной системой запрещаем ручную конверсию.
+  if (body.status !== undefined && !['new', 'in_progress', 'proposal_ready', 'contacted', 'converted', 'not_target', 'blacklisted'].includes(body.status)) {
+    return res.status(400).json({ error: 'Неизвестный статус лида' })
+  }
+  if (body.status && body.status !== 'blacklisted') {
+    const current = await db.leads.get(req.params.id)
+    if (current?.status === 'blacklisted') {
+      return res.status(409).json({ error: 'Снятие запрета контактов требует отдельной процедуры проверки' })
+    }
+  }
+  if (body.status === 'converted') {
+    const current = await db.leads.get(req.params.id)
+    if (!current || current.status !== 'converted') {
+      return res.status(409).json({ error: 'Клиент подтверждается только первой отгрузкой из учётной системы. Ручной перевод запрещён.' })
+    }
+  }
   if (body.status === 'contacted') {
     const current = await db.leads.get(req.params.id)
     if (current && current.status !== 'contacted') return res.status(409).json({ error: 'Зафиксируйте фактическую отправку КП в блоке «Результат контакта»' })
@@ -336,6 +483,12 @@ app.put('/api/leads/:id', async (req, res) => {
     const normalizedDomain = rawDomain ? normalizeLeadDomain(rawDomain) : ''
     if (rawDomain && !normalizedDomain) return res.status(400).json({ error: 'Укажите корректный сайт или домен' })
     body.domain = normalizedDomain
+  }
+  if (body.inn !== undefined) {
+    const rawInn = String(body.inn || '').trim()
+    const inn = rawInn ? normalizeInn(rawInn) : ''
+    if (rawInn && !inn) return res.status(400).json({ error: 'ИНН должен содержать 10 или 12 цифр и пройти проверку контрольного числа' })
+    body.inn = inn
   }
   for (const [field, limit] of [['city', 100], ['industry', 120], ['address', 250], ['phone', 80]] as [string, number][]) {
     if (body[field] !== undefined) {
@@ -365,12 +518,13 @@ app.put('/api/leads/:id', async (req, res) => {
     if (!Array.isArray(body.brands) || body.brands.length > 30) return res.status(400).json({ error: 'Можно сохранить не более 30 брендов' })
     body.brands = [...new Set(body.brands.map((brand: any) => String(brand).trim().slice(0, 100)).filter(Boolean))]
   }
-  if (body.pdf_file !== undefined) {
-    if (body.pdf_file === null || body.pdf_file === '') {
-      body.pdf_file = null
-    } else if (!kpFileName(body.pdf_file)) {
-      return res.status(400).json({ error: 'Некорректное имя файла КП' })
+  if (body.status !== undefined) {
+    const current = await db.leads.get(req.params.id)
+    if (!current) return res.status(404).json({ error: 'Лид не найден' })
+    if (current.status !== body.status) {
+      body.status_history = [...(Array.isArray(current.status_history) ? current.status_history : []), { status: body.status, date: new Date().toLocaleString('ru-RU') }]
     }
+    if (body.status === 'blacklisted') body.next_contact_at = null
   }
   delete body.id
   let updated = await db.leads.update(req.params.id, body)
@@ -392,7 +546,9 @@ app.put('/api/leads/:id', async (req, res) => {
 app.post('/api/leads/:id/generate-kp', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
-  if (['not_target', 'blacklisted'].includes(lead.status) && !lead.pdf_file) {
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
+  if (lead.status === 'blacklisted') return res.status(409).json({ error: 'Контакты запрещены: компания в чёрном списке' })
+  if (lead.status === 'not_target' && !lead.pdf_file) {
     return res.status(409).json({ error: 'Сначала верните лид в рабочий статус, чтобы сформировать КП' })
   }
   let stored = false
@@ -447,6 +603,7 @@ app.post('/api/leads/:id/generate-kp', async (req, res) => {
 app.get('/api/leads/:id/pdf', async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead?.pdf_file) return res.status(404).json({ error: 'КП не найдено' })
+  if (!canAccessLead((req as any).user, lead, await db.managers.list())) return res.status(403).json({ error: 'Нет доступа к карточке другого менеджера' })
   const safeName = kpFileName(String(lead.pdf_file))
   if (!safeName) return res.status(404).json({ error: 'Файл не существует' })
   const content = await db.kp.get(safeName)
@@ -458,7 +615,7 @@ app.get('/api/leads/:id/pdf', async (req, res) => {
   res.send(content)
 })
 
-app.delete('/api/leads/:id', async (req, res) => {
+app.delete('/api/leads/:id', requireAdmin, async (req, res) => {
   const lead = await db.leads.get(req.params.id)
   if (!lead) return res.status(404).json({ error: 'Лид не найден' })
   if (lead.pdf_file) await db.kp.removeIfUnused(String(lead.pdf_file), lead.id)
@@ -466,7 +623,7 @@ app.delete('/api/leads/:id', async (req, res) => {
   res.json({ success: true })
 })
 
-app.post('/api/leads/rescore', async (req, res) => {
+app.post('/api/leads/rescore', requireAdmin, async (req, res) => {
   const leads = await db.leads.list()
   const supplier = (await db.settings.get('supplier_config')) || {}
   const catalog = getSupplierCatalog(supplier)
@@ -482,7 +639,8 @@ app.post('/api/leads/rescore', async (req, res) => {
 })
 
 app.get('/api/leads/export', async (req, res) => {
-  const leads = await db.leads.list()
+  const managers = await db.managers.list()
+  const leads = (await db.leads.list()).filter((lead: any) => canAccessLead((req as any).user, lead, managers))
   const esc = (v: any) => {
     const s = v === null || v === undefined ? '' : String(v)
     return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
@@ -517,7 +675,7 @@ app.get('/api/sectors', async (req, res) => {
   res.json(await db.sectors.list())
 })
 
-app.post('/api/sectors', async (req, res) => {
+app.post('/api/sectors', requireAdmin, async (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (name.length < 2 || name.length > 120) return res.status(400).json({ error: 'Название сектора должно быть от 2 до 120 символов' })
   const rawRing = req.body?.polygon?.geometry?.coordinates?.[0]
@@ -564,7 +722,7 @@ app.post('/api/sectors', async (req, res) => {
   res.json({ ...newSector, leadsCount: assigned })
 })
 
-app.put('/api/sectors/:id', async (req, res) => {
+app.put('/api/sectors/:id', requireAdmin, async (req, res) => {
   const current = await db.sectors.get(req.params.id)
   if (!current) return res.status(404).json({ error: 'Сектор не найден' })
   const name = String(req.body?.name ?? current.name).trim()
@@ -624,7 +782,7 @@ app.put('/api/sectors/:id', async (req, res) => {
   res.json({ ...updated, leadsCount: assigned })
 })
 
-app.delete('/api/sectors/:id', async (req, res) => {
+app.delete('/api/sectors/:id', requireAdmin, async (req, res) => {
   const sector = await db.sectors.get(req.params.id)
   if (!sector) return res.status(404).json({ error: 'Сектор не найден' })
   const leads = await db.leads.list()
@@ -644,8 +802,8 @@ app.get('/api/managers', async (req, res) => {
 })
 
 app.get('/api/analytics', async (req, res) => {
-  const leads = await db.leads.list()
   const managers = await db.managers.list()
+  const leads = (await db.leads.list()).filter((lead: any) => canAccessLead((req as any).user, lead, managers))
   const sectors = await db.sectors.list()
   res.json({
     total: leads.length,
@@ -656,7 +814,7 @@ app.get('/api/analytics', async (req, res) => {
     converted: leads.filter((l: any) => l.status === 'converted').length,
     not_target: leads.filter((l: any) => l.status === 'not_target').length,
     blacklisted: leads.filter((l: any) => l.status === 'blacklisted').length,
-    managers: managers.map((m: any) => ({
+    managers: managers.filter((m: any) => (req as any).user?.role === 'admin' || (m.active !== false && String(m.email || '').trim().toLowerCase() === String((req as any).user?.email || '').trim().toLowerCase())).map((m: any) => ({
       ...m,
       leadsCount: leads.filter((l: any) => l.assigned_manager_id === m.id).length,
       convertedCount: leads.filter((l: any) => l.assigned_manager_id === m.id && l.status === 'converted').length
@@ -682,7 +840,7 @@ app.get('/api/supplier-config', async (req, res) => {
   })
 })
 
-app.put('/api/supplier-config', async (req, res) => {
+app.put('/api/supplier-config', requireAdmin, async (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (!name) return res.status(400).json({ error: 'Название компании обязательно' })
   const fields = ['contact', 'email', 'phone', 'website', 'inn', 'address', 'payment_terms', 'delivery', 'warranty', 'offer_validity', 'offer_text']
@@ -724,7 +882,7 @@ app.get('/api/scoring-config', async (req, res) => {
   })
 })
 
-app.put('/api/scoring-config', async (req, res) => {
+app.put('/api/scoring-config', requireAdmin, async (req, res) => {
   const b = req.body || {}
   const weights: any = {}
   for (const k of ['lpr', 'emails', 'brands', 'businessSize', 'wholesale', 'content']) {
@@ -886,31 +1044,104 @@ async function launchPipelineJob(params: {
         tiers: { ...(globalScoring.tiers || {}), ...(taskScoring.tiers || {}) },
         businessSizeScores: { ...(globalScoring.businessSizeScores || {}), ...(taskScoring.businessSizeScores || {}) },
       }
-      const newLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
-        void updateJob(jobId, { stage, processed, total: Math.max(total, 1), message: stageText[stage] || stage })
-      }, { ...options, scoring, supplierCatalog })
+      const enabledSources: string[] = Array.isArray(options?.sources) && options.sources.length ? options.sources : ['web']
+      const registryLeads: any[] = []
+      const osmLeads: any[] = []
+      const webLeads: any[] = []
+      const sourceWarnings: string[] = []
+      if (enabledSources.includes('registry')) {
+        const okved = inferAutomotiveOkved(industry)
+        if (okved.length) {
+          await updateJob(jobId, { stage: 'search', message: 'Поиск в реестре МСП...' })
+          const registryCandidates = await db.registry.searchCandidates(city, okved, safeLimit)
+          for (const candidate of registryCandidates) {
+            registryLeads.push(rescoreLead(registryCandidateToLead(candidate, city, industry), scoring, supplierCatalog))
+          }
+        } else {
+          sourceWarnings.push('реестр МСП: для указанной ниши не определены профильные ОКВЭД')
+        }
+      }
+      if (enabledSources.includes('osm')) {
+        try {
+          await updateJob(jobId, { stage: 'search', message: 'Поиск офлайн-точек в OpenStreetMap...' })
+          // Три endpoint'а получают до 18 секунд каждый; общий лимит не должен
+          // обрывать резервную цепочку после первого медленного сервера.
+          const osmRecords = await searchOsmAutomotive(city, AbortSignal.timeout(60_000))
+          for (const raw of osmRecords.slice(0, safeLimit)) {
+            const prepared = prepareRegistryRecord('osm', raw)
+            await db.registry.upsert(prepared)
+            const lead = registryCandidateToLead({
+              organization: { id: prepared.organization_id, legal_name: prepared.company_name, inn: '', ...prepared.metadata },
+              location: {
+                id: prepared.location_id, city: prepared.city, address: prepared.address,
+                phone: prepared.phone, domain: prepared.domain,
+                coordinates: { lat: prepared.latitude, lng: prepared.longitude },
+              },
+              source: { provider: 'osm', source_url: prepared.source_url },
+            }, city, String(prepared.metadata.industry || industry)) as any
+            lead.source_provider = 'OSM'
+            lead.source_name = 'OpenStreetMap'
+            lead.coordinate_source = 'osm'
+            osmLeads.push(rescoreLead(lead, scoring, supplierCatalog))
+          }
+        } catch (error) {
+          console.error('⚠️ OSM-поиск недоступен; продолжаю с другими источниками:', error)
+          sourceWarnings.push(`OSM недоступен: ${String(error).replace(/^Error:\s*/, '').slice(0, 180)}`)
+        }
+      }
+      if (enabledSources.includes('web')) {
+        const discoveredWebLeads = await runPipeline(city, industry, safeLimit, '', (stage, processed, total) => {
+          void updateJob(jobId, { stage, processed, total: Math.max(total, 1), message: stageText[stage] || stage })
+        }, { ...options, scoring, supplierCatalog })
+        webLeads.push(...discoveredWebLeads)
+      }
+
+      // Keep every source represented in the final result. The list is not
+      // truncated here: duplicate/rejected candidates must not prevent later
+      // valid candidates from filling the requested limit.
+      const newLeads = interleaveLeadSources([webLeads, osmLeads, registryLeads])
 
       if (newLeads.length === 0) {
-        await updateJob(jobId, {
-          status: 'error',
-          error: 'Компании не найдены. Попробуйте изменить город/отрасль или проверьте API-ключи.'
-        })
-        onComplete?.({ status: 'error', found: 0, added: 0 })
+        const outcome = emptyPipelineOutcome()
+        const warningText = sourceWarnings.length ? ` Предупреждения источников: ${sourceWarnings.join(' · ')}` : ''
+        const job = { ...outcome.job, message: `${outcome.job.message}${warningText}` }
+        await updateJob(jobId, job)
+        onComplete?.(outcome.completion)
         return
       }
 
-      // Дедупликация по домену, затем по названию и городу; так учитываются и импортированные записи.
+      // Сильные идентификаторы исключают точные дубли; совпадение названия и города
+      // только маркируется для ручной проверки и не объединяет компании автоматически.
       const existingLeads = await db.leads.list()
+      const identityUniverse = [...existingLeads]
       const knownLeadKeys = new Set(existingLeads.flatMap((lead: any) => getLeadDedupeKeys(lead)))
 
       let addedCount = 0
+      let rejectedCount = 0
+      let possibleDuplicateCount = 0
       await updateJob(jobId, { stage: 'save', processed: 0, total: newLeads.length, message: stageText.save })
       for (const [index, lead] of newLeads.entries()) {
         const dedupeKeys = getLeadDedupeKeys(lead)
-        if (!dedupeKeys.some(key => knownLeadKeys.has(key))) {
+        const identityMatch = classifyLeadIdentity(lead, identityUniverse)
+        if (identityMatch.kind !== 'duplicate' && !dedupeKeys.some(key => knownLeadKeys.has(key))) {
+          if (addedCount >= safeLimit) {
+            await updateJob(jobId, { stage: 'save', processed: index + 1, total: newLeads.length, message: stageText.save })
+            continue
+          }
+          if (identityMatch.kind === 'possible_duplicate') {
+            possibleDuplicateCount++
+            lead.qualification_status = 'needs_review'
+          }
           const savedLead = {
             ...lead,
+            ...(identityMatch.kind === 'possible_duplicate' ? {
+              qualification_status: 'needs_review',
+              identity_review_status: 'possible_duplicate',
+              possible_duplicate_of: identityMatch.matchedLeadId,
+              identity_match_reasons: identityMatch.reasons,
+            } : {}),
             ...source,
+            source_type: lead.source_type || 'search',
             id: `lead_${Date.now()}_${addedCount}`,
             status: 'new',
             pdf_file: null,
@@ -921,15 +1152,17 @@ async function launchPipelineJob(params: {
           }
           await db.leads.create(savedLead)
           await assignLeadToKnownSector(savedLead)
+          identityUniverse.push(savedLead)
           dedupeKeys.forEach(key => knownLeadKeys.add(key))
           addedCount++
         }
         await updateJob(jobId, { stage: 'save', processed: index + 1, total: newLeads.length, message: stageText.save })
       }
 
-      const message = addedCount > 0
-        ? `Найдено ${newLeads.length}, добавлено ${addedCount} новых лидов`
-        : `Найдено ${newLeads.length} компаний, все уже есть в базе`
+      const qualifiedCount = newLeads.filter((lead: any) => lead.qualification_status === 'qualified').length
+      const reviewCount = newLeads.filter((lead: any) => lead.qualification_status !== 'qualified' && lead.qualification_status !== 'not_qualified').length
+      const warningText = sourceWarnings.length ? `; предупреждения: ${sourceWarnings.join(' · ')}` : ''
+      const message = `Проверено ${newLeads.length}: профиль подтверждён — ${qualifiedCount}, на ручную проверку — ${reviewCount}, возможные дубли — ${possibleDuplicateCount}, отклонено — ${rejectedCount}; добавлено ${addedCount} новых лидов${warningText}`
       await updateJob(jobId, { status: 'done', stage: 'done', processed: newLeads.length, total: newLeads.length, added: addedCount, totalFound: newLeads.length, message })
       console.log(`✅ Job ${jobId}: ${message}`)
       onComplete?.({ status: 'done', found: newLeads.length, added: addedCount })
@@ -968,14 +1201,14 @@ async function recoverOrphanedRunningSearchTasks(): Promise<number> {
   return orphaned.length
 }
 
-app.post('/api/run-pipeline', runCooldown, async (req, res) => {
+app.post('/api/run-pipeline', requireAdmin, runCooldown, async (req, res) => {
   const { city = 'Екатеринбург', industry = 'автозапчасти', limit = 5 } = req.body || {}
   const launched = await launchPipelineJob({ city, industry, limit })
   if (!launched) return respondWithActiveJob(res)
   res.json({ jobId: launched.jobId })
 })
 
-app.get('/api/pipeline-status/:jobId', async (req, res) => {
+app.get('/api/pipeline-status/:jobId', requireAdmin, async (req, res) => {
   const job = pipelineJobs[req.params.jobId] || await db.jobs.get(req.params.jobId)
   if (!job) return res.status(404).json({ error: 'Задача не найдена' })
   res.json(job)
@@ -1003,6 +1236,9 @@ const validateTaskBody = (body: any): { error?: string; value?: any } => {
 
   clean.use_ai = body?.use_ai !== false
   clean.use_geocode = body?.use_geocode !== false
+  const allowedSources = new Set(['web', 'registry', 'osm'])
+  clean.sources = Array.isArray(body?.sources) ? [...new Set(body.sources.map((value: any) => String(value)).filter((value: string) => allowedSources.has(value)))] : ['web']
+  if (clean.sources.length === 0) return { error: 'Выберите хотя бы один источник поиска' }
 
   if (body?.scoring) {
     const w = body.scoring.weights || {}
@@ -1021,11 +1257,11 @@ const validateTaskBody = (body: any): { error?: string; value?: any } => {
   return { value: clean }
 }
 
-app.get('/api/search-tasks', async (req, res) => {
+app.get('/api/search-tasks', requireAdmin, async (req, res) => {
   res.json(await db.tasks.list())
 })
 
-app.post('/api/search-tasks', async (req, res) => {
+app.post('/api/search-tasks', requireAdmin, async (req, res) => {
   const { error, value } = validateTaskBody(req.body)
   if (error) return res.status(400).json({ error })
   const task = {
@@ -1041,7 +1277,7 @@ app.post('/api/search-tasks', async (req, res) => {
   res.json(task)
 })
 
-app.put('/api/search-tasks/:id', async (req, res) => {
+app.put('/api/search-tasks/:id', requireAdmin, async (req, res) => {
   const { error, value } = validateTaskBody(req.body)
   if (error) return res.status(400).json({ error })
   const updated = await db.tasks.update(req.params.id, value)
@@ -1049,12 +1285,12 @@ app.put('/api/search-tasks/:id', async (req, res) => {
   res.json(updated)
 })
 
-app.delete('/api/search-tasks/:id', async (req, res) => {
+app.delete('/api/search-tasks/:id', requireAdmin, async (req, res) => {
   await db.tasks.remove(req.params.id)
   res.json({ success: true })
 })
 
-app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
+app.post('/api/search-tasks/:id/run', requireAdmin, runCooldown, async (req, res) => {
   const task = await db.tasks.get(req.params.id)
   if (!task) return res.status(404).json({ error: 'Задача не найдена' })
 
@@ -1065,7 +1301,8 @@ app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
     options: {
       scoring: task.scoring || null,
       useAI: task.use_ai !== false,
-      useGeocode: task.use_geocode !== false
+      useGeocode: task.use_geocode !== false,
+      sources: task.sources || ['web'],
     },
     source: { search_task_id: task.id, search_task_name: task.name },
     onStart: async (jobId) => {
@@ -1146,7 +1383,9 @@ async function main() {
   process.on('SIGTERM', shutdown)
 }
 
-main().catch(err => {
+export { app }
+
+if (process.env.AUTOLEAD_TEST_MODE !== '1') main().catch(err => {
   console.error('❌ Фатальная ошибка при старте:', err)
   process.exit(1)
 })

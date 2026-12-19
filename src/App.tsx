@@ -14,6 +14,7 @@ import ToastStack from './components/ToastStack'
 import ProgressWidget from './components/ProgressWidget'
 import { ReadinessChecklist } from './pages/SearchPage'
 import LeadsPage from './pages/LeadsPage'
+import TodayPage from './pages/TodayPage'
 import SearchPage from './pages/SearchPage'
 import MapPage from './pages/MapPage'
 import ManagersPage from './pages/ManagersPage'
@@ -101,7 +102,7 @@ function toLocalDateTimeInput(value?: string | null): string {
 
 export default function App() {
   // ---------- данные ----------
-  const [activeTab, setActiveTab] = useState<TabId>('table')
+  const [activeTab, setActiveTab] = useState<TabId>('today')
   const [leads, setLeads] = useState<Lead[]>([])
   const [managers, setManagers] = useState<any[]>([])
   const [sectors, setSectors] = useState<any[]>([])
@@ -124,10 +125,13 @@ export default function App() {
 
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [cityFilter, setCityFilter] = useState('')
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null)
   const [leadEditMode, setLeadEditMode] = useState(false)
   const [leadEditDraft, setLeadEditDraft] = useState<any>(null)
   const [leadSaveBusy, setLeadSaveBusy] = useState(false)
+  const [contactRefreshBusy, setContactRefreshBusy] = useState(false)
+  const [contactRefreshMessage, setContactRefreshMessage] = useState('')
   const [newComment, setNewComment] = useState('')
   const [followUpDraft, setFollowUpDraft] = useState({ date: '', note: '', outcome: '' })
   const [proposalSelection, setProposalSelection] = useState<Record<string, number>>({})
@@ -307,7 +311,7 @@ export default function App() {
     city: scoringCfg?.searchDefaults?.city || 'Екатеринбург',
     industry: scoringCfg?.searchDefaults?.industry || 'автозапчасти',
     limit: scoringCfg?.searchDefaults?.limit || 5,
-    scoring: null, use_ai: true, use_geocode: true,
+    scoring: null, use_ai: true, use_geocode: true, sources: ['registry', 'osm', 'web'],
   })
 
   const handleSaveTask = async () => {
@@ -320,6 +324,7 @@ export default function App() {
           name: taskForm.name, city: taskForm.city, industry: taskForm.industry,
           limit: taskForm.limit, scoring: taskForm.scoring || null,
           use_ai: taskForm.use_ai !== false, use_geocode: taskForm.use_geocode !== false,
+          sources: taskForm.sources || ['web'],
         })
       })
       const data = await res.json().catch(() => ({}))
@@ -390,7 +395,7 @@ export default function App() {
     try {
       const res = await apiFetch(`${API_URL}/api/leads/${leadId}`, {
         method: 'PUT',
-        body: JSON.stringify({ status: newStatus, status_history })
+        body: JSON.stringify({ status: newStatus })
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { toast(data.error || 'Не удалось изменить этап', 'error'); return }
@@ -409,6 +414,7 @@ export default function App() {
 
   const handleSaveFollowUp = async () => {
     if (!selectedLead) return
+    if (followUpDraft.outcome === 'do_not_contact' && !followUpDraft.note.trim()) { toast('Укажите основание запрета контактов', 'error'); return }
     const dateChanged = followUpDraft.date !== toLocalDateTimeInput(selectedLead.next_contact_at)
     if (!followUpDraft.outcome && !followUpDraft.note.trim() && !dateChanged) {
       toast('Добавьте результат, заметку или измените дату контакта', 'info')
@@ -438,7 +444,7 @@ export default function App() {
 
   const beginLeadEdit = (lead: Lead) => {
     setLeadEditDraft({
-      company_name: lead.company_name || '', domain: lead.domain || '', city: lead.city || '',
+      company_name: lead.company_name || '', inn: lead.inn || '', domain: lead.domain || '', city: lead.city || '',
       industry: lead.industry || '', address: lead.address || '', phone: lead.phone || '',
       emails: (lead.lpr_emails || []).join('; '), brands: (lead.brands || []).join('; '),
       lprName: lead.lpr?.[0]?.name || '', lprPosition: lead.lpr?.[0]?.position || '',
@@ -471,7 +477,7 @@ export default function App() {
       const res = await apiFetch(`${API_URL}/api/leads/${selectedLead.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          company_name, domain: String(leadEditDraft.domain || '').trim(),
+          company_name, inn: String(leadEditDraft.inn || '').trim(), domain: String(leadEditDraft.domain || '').trim(),
           city: String(leadEditDraft.city || '').trim(), industry: String(leadEditDraft.industry || '').trim(),
           address: String(leadEditDraft.address || '').trim(), phone: String(leadEditDraft.phone || '').trim(),
           lpr, lpr_emails: emails, email_source: emailSource, brands,
@@ -730,6 +736,7 @@ export default function App() {
   // ---------- фильтр ----------
   const filteredLeads = useMemo(() => leads.filter(l => {
     if (statusFilter !== 'all' && l.status !== statusFilter) return false
+    if (cityFilter && (l.city || '').trim().toLocaleLowerCase('ru-RU') !== cityFilter.trim().toLocaleLowerCase('ru-RU')) return false
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase()
     return (
@@ -742,10 +749,10 @@ export default function App() {
       (l.lpr_emails || []).some(e => e.toLowerCase().includes(q)) ||
       (l.brands || []).some(b => b.toLowerCase().includes(q))
     )
-  }), [leads, searchQuery, statusFilter])
+  }), [leads, searchQuery, statusFilter, cityFilter])
 
   const TITLES: Record<TabId, string> = {
-    search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
+    today: 'Мой рабочий день', search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
     managers: 'Менеджеры', analytics: 'Аналитика',
   }
 
@@ -788,6 +795,7 @@ export default function App() {
           )}
         </div>
 
+        {activeTab === 'today' && <TodayPage leads={leads} loading={loading} onOpenLead={handleOpenLead} onGoSearch={() => setActiveTab('search')} onGoLeads={() => setActiveTab('table')} />}
         {activeTab === 'search' && (
           <SearchPage
             tasks={searchTasks}
@@ -797,7 +805,7 @@ export default function App() {
             onRunTask={handleRunTask}
             onEditTask={(t) => setTaskForm({ ...t, scoring: t.scoring ? { ...t.scoring, weights: { ...t.scoring.weights, brands: Number(t.scoring.weights.brands || 0) + Number(t.scoring.weights.content || 0), content: 0 } } : null })}
             onDeleteTask={handleDeleteTask}
-            onGoLeads={() => setActiveTab('table')}
+            onGoLeads={(city) => { setCityFilter(city); setSearchQuery(''); setStatusFilter('all'); setActiveTab('table') }}
             onOpenSettings={openSettings}
           />
         )}
@@ -810,6 +818,8 @@ export default function App() {
             statusFilter={statusFilter}
             setStatusFilter={setStatusFilter}
             filteredLeads={filteredLeads}
+            cityFilter={cityFilter}
+            onClearCityFilter={() => setCityFilter('')}
             onOpenLead={handleOpenLead}
             onCopyLetter={handleCopyLetter}
             onDownloadPDF={handleDownloadPDF}
@@ -844,7 +854,7 @@ export default function App() {
                 <div className="card !bg-ink-800/60 p-4 space-y-3">
                   <div className="grid sm:grid-cols-2 gap-3">
                     {([
-                      ['company_name', 'Компания'], ['domain', 'Сайт или домен'], ['city', 'Город'],
+                      ['company_name', 'Компания'], ['inn', 'ИНН'], ['domain', 'Сайт или домен'], ['city', 'Город'],
                       ['industry', 'Вид деятельности'], ['address', 'Адрес'], ['phone', 'Телефон'],
                       ['lprName', 'Контактное лицо / ЛПР'], ['lprPosition', 'Должность'],
                     ] as [string, string][]).map(([key, label]) => (
@@ -864,6 +874,37 @@ export default function App() {
                   </div>
                 </div>
               )}
+            </div>
+            <div className="card !bg-ink-800/60 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div><h3 className="text-sm font-bold text-white">Следующее действие</h3><p className="text-xs text-slate-400 mt-1">Подготовьтесь к контакту и зафиксируйте результат ниже.</p></div>
+                <span className={selectedLead.next_contact_at && new Date(selectedLead.next_contact_at).getTime() < Date.now() ? 'text-rose-300 text-xs' : 'text-sky-300 text-xs'}>{selectedLead.next_contact_at ? new Date(selectedLead.next_contact_at).toLocaleString('ru-RU') : 'Не запланировано'}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {selectedLead.status === 'blacklisted' ? <span className="text-sm text-rose-300">Контакты запрещены. Не звонить и не писать.</span> : <>
+                  {selectedLead.domain && <button disabled={contactRefreshBusy} className="btn-ghost !py-1.5 text-xs" onClick={async () => {
+                  setContactRefreshBusy(true)
+                  setContactRefreshMessage('')
+                  try {
+                    const response = await apiFetch(`${API_URL}/api/leads/${encodeURIComponent(selectedLead.id)}/refresh-contacts`, { method: 'POST' })
+                    const data = await response.json()
+                    if (!response.ok) throw new Error(data.error || 'Ошибка поиска контактов')
+                    setSelectedLead(data.lead)
+                    setLeads(current => current.map(lead => lead.id === data.lead.id ? data.lead : lead))
+                    setContactRefreshMessage('Проверено страниц: ' + data.pages_checked.length + '. Телефонов найдено: ' + data.found.phones.length)
+                  } catch (error) {
+                    setContactRefreshMessage(error instanceof Error ? error.message : 'Ошибка поиска контактов')
+                  } finally { setContactRefreshBusy(false) }
+                }}>{contactRefreshBusy ? 'Проверяем сайт...' : 'Обновить контакты с сайта'}</button>}
+                {contactRefreshMessage && <span className="text-xs text-slate-400">{contactRefreshMessage}</span>}
+                {(selectedLead.contact_phones || []).filter(phone => phone !== selectedLead.phone).map((phone, index) => <a key={index} href={'tel:' + phone.replace(/[^+\d]/g, '')} className="btn-ghost !py-1.5 text-xs">{phone}</a>)}
+                {(selectedLead.social_sources || []).map((social, index) => <a key={index} href={social.url} target="_blank" rel="noopener noreferrer" className="btn-ghost !py-1.5 text-xs">{social.provider}</a>)}
+                {selectedLead.phone ? <a href={`tel:${selectedLead.phone.replace(/[^+\\d]/g, '')}`} className="btn-primary">Позвонить: {selectedLead.phone}</a> : <span className="text-xs text-amber-300">Телефон не найден</span>}
+                  {(selectedLead.lpr_emails || []).length > 0 && <a className="btn-ghost" href={`mailto:${selectedLead.lpr_emails[0]}`}>Написать email</a>}
+                </>}
+              </div>
+              <p className="text-xs text-slate-400">Гипотеза для первого разговора: {selectedLead.reason || 'Уточнить профиль закупок, основные бренды, текущих поставщиков и потребность в поставках.'}</p>
+              <p className="text-xs text-slate-500">Проверяйте факты и контакты по источникам. AI-оценка не является подтверждением закупочного потенциала.</p>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {[
@@ -890,7 +931,7 @@ export default function App() {
                   onChange={e => handleStatusChange(selectedLead.id, e.target.value)}
                   className={`input !w-auto !py-1.5 !px-2.5 text-[12px] font-semibold !bg-ink-800 ${sm.color}`}
                 >
-                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={id === 'contacted' && selectedLead.status !== 'contacted'}>{m.label}</option>)}
+                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={(id === 'contacted' && selectedLead.status !== 'contacted') || (id === 'converted' && selectedLead.status !== 'converted') || (selectedLead.status === 'blacklisted' && id !== 'blacklisted')}>{m.label}</option>)}
                 </select>
               </div>
               <div>
@@ -902,6 +943,15 @@ export default function App() {
               <div className="col-span-2 sm:col-span-3">
                 <div className="label">Источник</div>
                 <div className="text-sm text-slate-200">{selectedLead.search_task_name || 'Ручной импорт'}</div>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="chip bg-slate-500/10 text-slate-300">{selectedLead.source_name || selectedLead.source_provider || 'Источник не указан'}</span>
+                  {(selectedLead.ai_status || selectedLead.llm_status) && (
+                    <span className={`chip ${selectedLead.ai_status === 'success' || selectedLead.llm_status === 'ok' ? 'bg-emerald-500/10 text-emerald-300' : selectedLead.ai_status === 'disabled' || selectedLead.llm_status === 'disabled' ? 'bg-slate-500/10 text-slate-400' : 'bg-amber-500/10 text-amber-300'}`}>
+                      LLM: {selectedLead.ai_status === 'success' || selectedLead.llm_status === 'ok' ? `проверено${selectedLead.ai_provider && selectedLead.ai_provider !== 'none' ? ` · ${selectedLead.ai_provider}` : ''}` : selectedLead.ai_status === 'disabled' || selectedLead.llm_status === 'disabled' ? 'отключено' : 'недоступно · использованы правила'}
+                    </span>
+                  )}
+                  {selectedLead.source_url && <a href={selectedLead.source_url} target="_blank" rel="noreferrer" className="text-indigo-300 hover:text-indigo-200">Открыть исходную страницу ↗</a>}
+                </div>
               </div>
             </div>
 
@@ -1047,6 +1097,7 @@ export default function App() {
                   <option value="proposal_sent">КП фактически отправлено</option>
                   <option value="not_interested">Не заинтересованы</option>
                   <option value="wrong_contact">Неверный контакт</option>
+                  <option value="do_not_contact">Запрет дальнейших контактов (чёрный список)</option>
                 </select>
               </div>
               <div>
@@ -1060,7 +1111,7 @@ export default function App() {
                 />
               </div>
               <div className="flex justify-end">
-                <button onClick={() => void handleSaveFollowUp()} disabled={followUpBusy || (!followUpDraft.outcome && !followUpDraft.note.trim() && followUpDraft.date === toLocalDateTimeInput(selectedLead.next_contact_at))} className="btn-primary">
+                <button onClick={() => void handleSaveFollowUp()} disabled={followUpBusy || selectedLead.status === 'blacklisted' || (!followUpDraft.outcome && !followUpDraft.note.trim() && followUpDraft.date === toLocalDateTimeInput(selectedLead.next_contact_at))} className="btn-primary">
                   {followUpBusy ? 'Сохраняю…' : 'Сохранить контакт'}
                 </button>
               </div>
@@ -1071,7 +1122,7 @@ export default function App() {
                   {(selectedLead.activities || []).map(activity => (
                     <div key={activity.id} className="card !bg-ink-900/70 px-3.5 py-2.5">
                       <div className="text-[11px] text-slate-500">{new Date(activity.created_at).toLocaleString('ru-RU')}</div>
-                      {activity.outcome && <div className="text-[11px] text-indigo-300 mt-1">{({ reached: 'Связались', no_answer: 'Не ответили', requested_quote: 'Запросили КП', proposal_sent: 'КП отправлено', not_interested: 'Нет интереса', wrong_contact: 'Неверный контакт' } as Record<string, string>)[activity.outcome] || activity.outcome}</div>}
+                      {activity.outcome && <div className="text-[11px] text-indigo-300 mt-1">{({ reached: 'Связались', no_answer: 'Не ответили', requested_quote: 'Запросили КП', proposal_sent: 'КП отправлено', not_interested: 'Нет интереса', wrong_contact: 'Неверный контакт', do_not_contact: 'Запрет дальнейших контактов' } as Record<string, string>)[activity.outcome] || activity.outcome}</div>}
                       <div className="text-[13px] text-slate-300 mt-1 whitespace-pre-wrap">{activity.note}</div>
                       {activity.next_contact_at && <div className="text-[11px] text-indigo-300 mt-1">Контакт: {new Date(activity.next_contact_at).toLocaleString('ru-RU')}</div>}
                     </div>
@@ -1198,6 +1249,18 @@ export default function App() {
             </div>
 
             <div className="flex gap-6 flex-wrap">
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || []).includes('registry')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'registry'])] : (taskForm.sources || []).filter((source: string) => source !== 'registry') })} />
+                Реестр МСП ФНС
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || ['web']).includes('web')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'web'])] : (taskForm.sources || []).filter((source: string) => source !== 'web') })} />
+                Поиск сайтов
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
+                <input type="checkbox" checked={(taskForm.sources || []).includes('osm')} onChange={e => setTaskForm({ ...taskForm, sources: e.target.checked ? [...new Set([...(taskForm.sources || []), 'osm'])] : (taskForm.sources || []).filter((source: string) => source !== 'osm') })} />
+                Точки OpenStreetMap
+              </label>
               <label className="flex items-center gap-2.5 cursor-pointer text-sm text-slate-300 select-none">
                 <input type="checkbox" checked={taskForm.use_ai !== false} onChange={e => setTaskForm({ ...taskForm, use_ai: e.target.checked })} />
                 AI-обогащение (Gemini)
