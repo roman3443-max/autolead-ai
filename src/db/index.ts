@@ -692,6 +692,21 @@ export const db = {
       await exec!('INSERT INTO users (email, name, password_hash, role) VALUES ($1,$2,$3,$4) ON CONFLICT (email) DO NOTHING',
         [user.email, user.name || '', user.password_hash, user.role || 'manager'])
     },
+    async setRole(email: string, role: 'admin' | 'manager'): Promise<void> {
+      if (mode === 'json') {
+        const users = jsonStore.read('users.json', [])
+        jsonStore.write('users.json', users.map((user: any) => user.email === email ? { ...user, role } : user))
+        return
+      }
+      await exec!('UPDATE users SET role = $1 WHERE email = $2', [role, email])
+    },
+    async remove(email: string): Promise<void> {
+      if (mode === 'json') {
+        jsonStore.write('users.json', jsonStore.read('users.json', []).filter((user: any) => user.email !== email))
+        return
+      }
+      await exec!('DELETE FROM users WHERE email = $1', [email])
+    },
     async list(): Promise<any[]> {
       if (mode === 'json') return jsonStore.read('users.json', []).map(({ password_hash, ...u }: any) => u)
       const rows = await exec!('SELECT email, name, role, created_at FROM users')
