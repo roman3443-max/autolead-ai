@@ -392,7 +392,7 @@ export default function App() {
     try {
       const res = await apiFetch(`${API_URL}/api/leads/${leadId}`, {
         method: 'PUT',
-        body: JSON.stringify({ status: newStatus, status_history })
+        body: JSON.stringify({ status: newStatus })
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { toast(data.error || 'Не удалось изменить этап', 'error'); return }
