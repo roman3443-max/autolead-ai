@@ -14,6 +14,7 @@ import ToastStack from './components/ToastStack'
 import ProgressWidget from './components/ProgressWidget'
 import { ReadinessChecklist } from './pages/SearchPage'
 import LeadsPage from './pages/LeadsPage'
+import TodayPage from './pages/TodayPage'
 import SearchPage from './pages/SearchPage'
 import MapPage from './pages/MapPage'
 import ManagersPage from './pages/ManagersPage'
@@ -101,7 +102,7 @@ function toLocalDateTimeInput(value?: string | null): string {
 
 export default function App() {
   // ---------- данные ----------
-  const [activeTab, setActiveTab] = useState<TabId>('table')
+  const [activeTab, setActiveTab] = useState<TabId>('today')
   const [leads, setLeads] = useState<Lead[]>([])
   const [managers, setManagers] = useState<any[]>([])
   const [sectors, setSectors] = useState<any[]>([])
@@ -746,7 +747,7 @@ export default function App() {
   }), [leads, searchQuery, statusFilter])
 
   const TITLES: Record<TabId, string> = {
-    search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
+    today: 'Мой рабочий день', search: 'Поиск лидов', table: 'Работа с лидами', map: 'Карта и сектора',
     managers: 'Менеджеры', analytics: 'Аналитика',
   }
 
@@ -789,6 +790,7 @@ export default function App() {
           )}
         </div>
 
+        {activeTab === 'today' && <TodayPage leads={leads} loading={loading} onOpenLead={handleOpenLead} onGoSearch={() => setActiveTab('search')} onGoLeads={() => setActiveTab('table')} />}
         {activeTab === 'search' && (
           <SearchPage
             tasks={searchTasks}
