@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import jwt from 'jsonwebtoken'
+import type { AddressInfo } from 'node:net'
+
+test('real Express HTTP API denies unauthenticated access and restricts administrator routes', async () => {
+  const previousMode = process.env.AUTOLEAD_TEST_MODE
+  const previousSecret = process.env.JWT_SECRET
+  const secret = 'integration-test-secret-0123456789-abcdefgh'
+  process.env.AUTOLEAD_TEST_MODE = '1'
+  process.env.JWT_SECRET = secret
+  let server: import('node:http').Server | undefined
+  try {
+    const { app } = await import('../server')
+    server = app.listen(0)
+    await new Promise<void>((resolve, reject) => {
+      server!.once('listening', resolve)
+      server!.once('error', reject)
+    })
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const managerToken = jwt.sign({ email: 'manager@example.test', role: 'manager', name: 'Manager' }, secret)
+    const adminToken = jwt.sign({ email: 'admin@example.test', role: 'admin', name: 'Admin' }, secret)
+    const request = (path: string, token?: string, method = 'GET') => fetch(base + path, {
+      method,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    assert.equal((await request('/api/leads')).status, 401)
+    assert.equal((await request('/api/leads', 'invalid')).status, 401)
+    assert.equal((await request('/api/leads/unknown', undefined, 'DELETE')).status, 401)
+    assert.equal((await request('/api/auth/me', managerToken)).status, 200)
+    assert.equal((await request('/api/users', managerToken)).status, 403)
+    assert.equal((await request('/api/leads/unknown', managerToken, 'DELETE')).status, 403)
+    assert.equal((await request('/api/leads/rescore', managerToken, 'POST')).status, 403)
+    assert.equal((await request('/api/scoring-config', managerToken, 'PUT')).status, 403)
+    assert.equal((await request('/api/supplier-config', managerToken, 'PUT')).status, 403)
+    assert.equal((await request('/api/registry/import', managerToken, 'POST')).status, 403)
+    assert.equal((await request('/api/auth/me', adminToken)).status, 200)
+  } finally {
+    if (server) await new Promise<void>((resolve, reject) => server!.close(err => err ? reject(err) : resolve()))
+    if (previousMode === undefined) delete process.env.AUTOLEAD_TEST_MODE
+    else process.env.AUTOLEAD_TEST_MODE = previousMode
+    if (previousSecret === undefined) delete process.env.JWT_SECRET
+    else process.env.JWT_SECRET = previousSecret
+  }
+})
