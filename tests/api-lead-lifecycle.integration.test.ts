@@ -89,6 +89,42 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.equal(current.pdf_file ?? null, null)
     assert.equal(current.activities.length, 1)
     assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
+    // Successful quote must use a real catalog item, persist its document, and
+    // change status to sent only after a recorded delivery action.
+    await database.db.settings.set('supplier_config', {
+      name: 'Тестовый поставщик',
+      catalogItems: [{ sku: 'TEST-001', brand: 'TESTBRAND', name: 'Фильтр масляный', price: 250, stock: 12 }],
+      payment_terms: 'Предоплата', delivery: 'Самовывоз',
+    })
+    const branded = await request('PUT', journey, { brands: ['TESTBRAND'] })
+    assert.equal(branded.status, 200)
+    const generated = await request('POST', journey + '/generate-kp', {
+      items: [{ sku: 'TEST-001', quantity: 2 }],
+    })
+    assert.equal(generated.status, 200, await generated.text().catch(() => ''))
+    current = await database.db.leads.get('journey-sto')
+    assert.equal(current.status, 'proposal_ready')
+    assert.equal(current.proposal_total, 500)
+    assert.equal(current.proposal_items[0].quantity, 2)
+    assert.ok(current.pdf_file)
+    assert.equal(current.status_history.at(-1).status, 'proposal_ready')
+    const document = await request('GET', journey + '/pdf')
+    assert.equal(document.status, 200)
+    assert.match(document.headers.get('content-type') || '', /text\/html/)
+    assert.match(await document.text(), /Фильтр масляный/)
+    const sent = await request('POST', journey + '/follow-up', {
+      outcome: 'proposal_sent', note: 'КП отправлено клиенту по согласованному каналу',
+      next_contact_at: '2026-12-24T10:00:00.000Z',
+    })
+    assert.equal(sent.status, 200)
+    current = await database.db.leads.get('journey-sto')
+    assert.equal(current.status, 'contacted')
+    assert.equal(current.activities[0].outcome, 'proposal_sent')
+    assert.equal(current.activities[1].outcome, 'no_answer')
+    assert.equal(current.status_history.at(-1).status, 'contacted')
+    assert.equal(current.assigned_manager_id, 'manager-1')
+    assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
+    assert.equal((await request('PUT', journey, { status: 'converted' })).status, 409)
     const taskPayload = {
       name: 'Поиск СТО Екатеринбург', city: 'Екатеринбург',
       industry: 'автосервис', limit: 5, use_ai: false, use_geocode: false,
