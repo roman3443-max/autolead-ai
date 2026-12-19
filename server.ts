@@ -427,6 +427,7 @@ app.post('/api/leads/:id/refresh-contacts', async (req, res) => {
     for (const item of found.social_sources) if (!social.some((existing: any) => existing.url === item.url)) social.push(item)
     const updated = await db.leads.update(lead.id, {
       phone: lead.phone || found.phones[0] || '',
+      contact_phones: [...new Set([...(lead.contact_phones || []), ...(lead.phone ? [lead.phone] : []), ...found.phones])],
       lpr_emails: emails,
       email_source: found.emails.length ? 'website' : lead.email_source,
       social_sources: social,
