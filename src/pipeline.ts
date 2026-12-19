@@ -198,7 +198,7 @@ interface LeadData {
   source_provider?: string
   source_url?: string
   ai_status?: 'success' | 'fallback' | 'disabled'
-  ai_provider?: 'gemini' | 'openrouter' | 'none'
+  ai_provider?: 'openai' | 'gemini' | 'openrouter' | 'none'
   address?: string
   coordinates?: { lat: number; lng: number }
   coordinate_source?: 'nominatim'
@@ -354,54 +354,54 @@ async function extractWithGemini(companyName: string, domain: string, content: s
   return null
 }
 
-async function extractWithOpenRouter(prompt: string, content: string): Promise<AiExtraction | null> {
-  const apiKey = process.env.OPENROUTER_API_KEY
+async function extractWithChatProvider(provider: 'openai' | 'openrouter', prompt: string, content: string): Promise<AiExtraction | null> {
+  const direct = provider === 'openai'
+  const apiKey = direct ? process.env.OPENAI_API_KEY : process.env.OPENROUTER_API_KEY
   if (!apiKey) return null
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 60_000)
   try {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetch(direct ? 'https://api.openai.com/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        'HTTP-Referer': process.env.APP_URL || 'https://autolead-ai-production.up.railway.app',
-        'X-Title': 'AutoLead AI',
+        ...(!direct && { 'X-Title': 'AutoLead AI' }),
       },
       body: JSON.stringify({
-        model: process.env.OPENROUTER_MODEL || 'google/gemini-3.8-flash',
+        model: direct ? process.env.OPENAI_MODEL || 'gpt-4.1-mini' : process.env.OPENROUTER_MODEL || 'google/gemini-3.8-flash',
+        ...(direct && { store: false }),
         messages: [{ role: 'user', content: prompt }],
         response_format: { type: 'json_object' },
-        temperature: 0.1,
         max_completion_tokens: 1000,
       }),
       signal: controller.signal,
     })
-    if (!response.ok) throw new Error(`OpenRouter HTTP ${response.status}: ${(await response.text()).slice(0, 120)}`)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const data: any = await response.json()
     const text = data?.choices?.[0]?.message?.content
-    if (typeof text !== 'string' || !text.trim()) throw new Error('OpenRouter вернул пустой ответ')
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Провайдер вернул пустой ответ')
     return parseAiExtraction(content, text)
   } catch (error: any) {
-    console.log(`  ⚠️ OpenRouter-извлечение не удалось (${String(error?.message || error).slice(0, 100)})`)
+    console.log(`  ⚠️ ${provider}-извлечение не удалось (${String(error?.message || error).slice(0, 100)})`)
     return null
   } finally {
     clearTimeout(timeout)
   }
 }
 
-async function extractWithLLM(companyName: string, domain: string, content: string): Promise<{ data: AiExtraction | null; provider: 'gemini' | 'openrouter' | 'none' }> {
+async function extractWithLLM(companyName: string, domain: string, content: string): Promise<{ data: AiExtraction | null; provider: 'openai' | 'gemini' | 'openrouter' | 'none' }> {
+  const prompt = 'Проанализируй текст сайта компании "' + companyName + '" (' + domain + ') и верни только JSON: ' +
+    '{"lpr":[{"name":"Фамилия Имя","position":"должность","evidence":"точная цитата"}],"business_size":"small|medium|large|unknown","wholesale":false,"reason":"почему это потенциальный покупатель"}. ' +
+    'Не выдумывай людей или цитаты. Текст сайта:\n' + content.slice(0, 8000)
+  const openai = await extractWithChatProvider('openai', prompt, content)
+  if (openai) return { data: openai, provider: 'openai' }
   if (process.env.GEMINI_API_KEY) {
     const data = await extractWithGemini(companyName, domain, content)
     if (data) return { data, provider: 'gemini' }
   }
-  if (process.env.OPENROUTER_API_KEY) {
-    const prompt = 'Проанализируй текст сайта компании "' + companyName + '" (' + domain + ') и верни только JSON: ' +
-      '{"lpr":[{"name":"Фамилия Имя","position":"должность","evidence":"точная цитата"}],"business_size":"small|medium|large|unknown","wholesale":false,"reason":"почему это потенциальный покупатель"}. ' +
-      'Не выдумывай людей или цитаты. Текст сайта:\n' + content.slice(0, 8000)
-    const data = await extractWithOpenRouter(prompt, content)
-    if (data) return { data, provider: 'openrouter' }
-  }
+  const openrouter = await extractWithChatProvider('openrouter', prompt, content)
+  if (openrouter) return { data: openrouter, provider: 'openrouter' }
   return { data: null, provider: 'none' }
 }
 

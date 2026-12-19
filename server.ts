@@ -122,8 +122,9 @@ app.get('/api/ready', async (_req, res) => {
   const integrations = {
     tavily: Boolean(process.env.TAVILY_API_KEY),
     firecrawl: Boolean(process.env.FIRECRAWL_API_KEY),
-    llm: Boolean(process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
+    llm: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
     llm_providers: {
+      openai: Boolean(process.env.OPENAI_API_KEY),
       gemini: Boolean(process.env.GEMINI_API_KEY),
       openrouter: Boolean(process.env.OPENROUTER_API_KEY),
     },
