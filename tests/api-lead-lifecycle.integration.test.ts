@@ -37,6 +37,12 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
+    const adminToken = jwt.sign({ email: 'admin@example.test', role: 'admin' }, process.env.JWT_SECRET!)
+    const adminRequest = (method: string, route: string, body?: Record<string, unknown>) => fetch(base + route, {
+      method,
+      headers: { Authorization: 'Bearer ' + adminToken, 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
     const lead = '/api/leads/integration-lead'
     assert.equal((await request('PUT', lead, { status: 'converted' })).status, 409)
     assert.equal((await request('PUT', lead, { status: 'contacted' })).status, 409)
@@ -64,11 +70,15 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
       lpr: [], lpr_emails: [], brands: [],
     })
     const journey = '/api/leads/journey-sto'
-    const assigned = await request('PUT', journey, { assigned_manager_id: 'manager-1', status: 'in_progress' })
+    assert.equal((await request('PUT', journey, { assigned_manager_id: 'manager-2' })).status, 403)
+    assert.equal((await database.db.leads.get('journey-sto')).assigned_manager_id ?? null, null)
+    const assigned = await adminRequest('PUT', journey, { assigned_manager_id: 'manager-1', status: 'in_progress' })
     assert.equal(assigned.status, 200)
     let current = await database.db.leads.get('journey-sto')
     assert.equal(current.assigned_manager_id, 'manager-1')
     assert.equal(current.status, 'in_progress')
+    assert.equal((await request('PUT', journey, { assigned_manager_id: 'manager-2' })).status, 403)
+    assert.equal((await database.db.leads.get('journey-sto')).assigned_manager_id, 'manager-1')
     assert.equal(current.source_url, 'https://www.openstreetmap.org/node/101')
     const nextContact = '2026-12-22T09:30:00.000Z'
     const firstCall = await request('POST', journey + '/follow-up', {
