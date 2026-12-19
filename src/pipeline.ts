@@ -236,7 +236,7 @@ type GeoPoint = { lat: number; lng: number }
 type GeoResult = { point: GeoPoint; cityConfirmed: boolean } | null | undefined
 
 function normalizePlace(value: string): string {
-  return value.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/[^\\p{L}\\d]+/gu, ' ').trim()
+  return value.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/[^\p{L}\d]+/gu, ' ').trim()
 }
 
 export function isGeocodeMatch(candidate: any, city: string): boolean {
@@ -289,9 +289,9 @@ export async function getCoordinates(companyName: string, city: string, useGeoco
   let result = await nominatimGeocode(query, city)
   if (result === null && address) {
     const normalizedAddress = address.trim()
-      .replace(/(^|\\s)ул\\.\\s*/iu, '$1улица ')
-      .replace(/,?\\s+д\\.\\s*(?=\\d)/iu, ' ')
-      .replace(/,\\s*(?=\\d)/u, ' ')
+      .replace(/(^|\s)ул\.\s*/iu, '$1улица ')
+      .replace(/,?\s+д\.\s*(?=\d)/iu, ' ')
+      .replace(/,\s*(?=\d)/u, ' ')
     const fallbackQuery = [normalizedAddress, city].filter(Boolean).join(', ')
     if (fallbackQuery !== query) result = await nominatimGeocode(fallbackQuery, city)
   }
