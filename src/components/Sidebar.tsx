@@ -1,8 +1,9 @@
-import { Search, Users, Map, Briefcase, BarChart3 } from 'lucide-react'
+import { Search, Users, Map, Briefcase, BarChart3, LayoutDashboard } from 'lucide-react'
 
-export type TabId = 'search' | 'table' | 'map' | 'managers' | 'analytics'
+export type TabId = 'today' | 'search' | 'table' | 'map' | 'managers' | 'analytics'
 
 const NAV: { id: TabId; label: string; icon: any }[] = [
+  { id: 'today', label: 'Сегодня', icon: LayoutDashboard },
   { id: 'search', label: 'Поиск лидов', icon: Search },
   { id: 'table', label: 'Работа с лидами', icon: Users },
   { id: 'map', label: 'Карта и сектора', icon: Map },
