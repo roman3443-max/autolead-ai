@@ -776,8 +776,8 @@ app.get('/api/managers', async (req, res) => {
 })
 
 app.get('/api/analytics', async (req, res) => {
-  const leads = await db.leads.list()
   const managers = await db.managers.list()
+  const leads = (await db.leads.list()).filter((lead: any) => canAccessLead((req as any).user, lead, managers))
   const sectors = await db.sectors.list()
   res.json({
     total: leads.length,
@@ -788,7 +788,7 @@ app.get('/api/analytics', async (req, res) => {
     converted: leads.filter((l: any) => l.status === 'converted').length,
     not_target: leads.filter((l: any) => l.status === 'not_target').length,
     blacklisted: leads.filter((l: any) => l.status === 'blacklisted').length,
-    managers: managers.map((m: any) => ({
+    managers: managers.filter((m: any) => (req as any).user?.role === 'admin' || (m.active !== false && String(m.email || '').trim().toLowerCase() === String((req as any).user?.email || '').trim().toLowerCase())).map((m: any) => ({
       ...m,
       leadsCount: leads.filter((l: any) => l.assigned_manager_id === m.id).length,
       convertedCount: leads.filter((l: any) => l.assigned_manager_id === m.id && l.status === 'converted').length
@@ -1175,14 +1175,14 @@ async function recoverOrphanedRunningSearchTasks(): Promise<number> {
   return orphaned.length
 }
 
-app.post('/api/run-pipeline', runCooldown, async (req, res) => {
+app.post('/api/run-pipeline', requireAdmin, runCooldown, async (req, res) => {
   const { city = 'Екатеринбург', industry = 'автозапчасти', limit = 5 } = req.body || {}
   const launched = await launchPipelineJob({ city, industry, limit })
   if (!launched) return respondWithActiveJob(res)
   res.json({ jobId: launched.jobId })
 })
 
-app.get('/api/pipeline-status/:jobId', async (req, res) => {
+app.get('/api/pipeline-status/:jobId', requireAdmin, async (req, res) => {
   const job = pipelineJobs[req.params.jobId] || await db.jobs.get(req.params.jobId)
   if (!job) return res.status(404).json({ error: 'Задача не найдена' })
   res.json(job)
@@ -1231,11 +1231,11 @@ const validateTaskBody = (body: any): { error?: string; value?: any } => {
   return { value: clean }
 }
 
-app.get('/api/search-tasks', async (req, res) => {
+app.get('/api/search-tasks', requireAdmin, async (req, res) => {
   res.json(await db.tasks.list())
 })
 
-app.post('/api/search-tasks', async (req, res) => {
+app.post('/api/search-tasks', requireAdmin, async (req, res) => {
   const { error, value } = validateTaskBody(req.body)
   if (error) return res.status(400).json({ error })
   const task = {
@@ -1251,7 +1251,7 @@ app.post('/api/search-tasks', async (req, res) => {
   res.json(task)
 })
 
-app.put('/api/search-tasks/:id', async (req, res) => {
+app.put('/api/search-tasks/:id', requireAdmin, async (req, res) => {
   const { error, value } = validateTaskBody(req.body)
   if (error) return res.status(400).json({ error })
   const updated = await db.tasks.update(req.params.id, value)
@@ -1259,12 +1259,12 @@ app.put('/api/search-tasks/:id', async (req, res) => {
   res.json(updated)
 })
 
-app.delete('/api/search-tasks/:id', async (req, res) => {
+app.delete('/api/search-tasks/:id', requireAdmin, async (req, res) => {
   await db.tasks.remove(req.params.id)
   res.json({ success: true })
 })
 
-app.post('/api/search-tasks/:id/run', runCooldown, async (req, res) => {
+app.post('/api/search-tasks/:id/run', requireAdmin, runCooldown, async (req, res) => {
   const task = await db.tasks.get(req.params.id)
   if (!task) return res.status(404).json({ error: 'Задача не найдена' })
 
