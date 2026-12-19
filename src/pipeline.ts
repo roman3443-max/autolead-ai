@@ -179,7 +179,7 @@ export function canonicalLeadHost(url: string): string | null {
     if (!host || isExcludedDomain(host) || parsed.username || parsed.password) return null
     if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return null
     // Не передаём IP-адреса и внутренние хосты в сторонний скрапер.
-    if (/^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host) || host.includes(':') || !host.includes('.')) return null
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':') || !host.includes('.')) return null
     return host
   } catch { return null }
 }
