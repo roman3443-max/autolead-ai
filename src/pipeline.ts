@@ -176,7 +176,10 @@ export function canonicalLeadHost(url: string): string | null {
     const parsed = new URL(url)
     if (!['http:', 'https:'].includes(parsed.protocol)) return null
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '')
-    if (!host || isExcludedDomain(host)) return null
+    if (!host || isExcludedDomain(host) || parsed.username || parsed.password) return null
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return null
+    // Не передаём IP-адреса и внутренние хосты в сторонний скрапер.
+    if (/^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host) || host.includes(':') || !host.includes('.')) return null
     return host
   } catch { return null }
 }
@@ -254,9 +257,12 @@ export function isGeocodeMatch(candidate: any, city: string): boolean {
   if (!expected || !candidate || typeof candidate !== 'object') return false
   const address = candidate.address
   if (!address || typeof address !== 'object') return false
-  const fields = [address.city, address.town, address.village, address.municipality, address.city_district]
+  const primary = [address.city, address.town, address.village]
     .filter((v): v is string => typeof v === 'string')
-  return fields.some(value => normalizePlace(value) === expected)
+  if (primary.length > 0) return primary.some(value => normalizePlace(value) === expected)
+  const secondary = [address.municipality, address.city_district]
+    .filter((v): v is string => typeof v === 'string')
+  return secondary.some(value => normalizePlace(value) === expected)
 }
 
 async function nominatimGeocode(query: string, city: string): Promise<GeoResult> {
