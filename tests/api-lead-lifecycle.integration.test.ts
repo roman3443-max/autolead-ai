@@ -94,6 +94,13 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.ok(!outsiderList.some(item => item.id === 'journey-sto'))
     const ownerList = await (await request('GET', '/api/leads')).json() as Array<{ id: string }>
     assert.ok(ownerList.some(item => item.id === 'journey-sto'))
+    assert.equal((await outsider('POST', '/api/leads/geocode-missing', { leadIds: ['journey-sto'] })).status, 403)
+    assert.equal((await outsider('POST', '/api/leads/import', { leads: [{ company_name: 'Подмена' }] })).status, 403)
+    assert.equal((await outsider('POST', '/api/sectors', { name: 'Чужой сектор' })).status, 403)
+    const outsiderCsv = await (await outsider('GET', '/api/leads/export')).text()
+    assert.ok(!outsiderCsv.includes('СТО Маршрут'))
+    const ownerCsv = await (await request('GET', '/api/leads/export')).text()
+    assert.ok(ownerCsv.includes('СТО Маршрут'))
     const nextContact = '2026-12-22T09:30:00.000Z'
     const firstCall = await request('POST', journey + '/follow-up', {
       outcome: 'no_answer', note: 'Не ответили, повторить звонок',
@@ -175,7 +182,7 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
         { company_name: 'Тестовая СТО', city: 'Екатеринбург', domain: 'https://test-sto.example', industry: 'автосервис' },
       ],
     }
-    const importPreview = await request('POST', '/api/leads/import', { ...importPayload, dryRun: true })
+    const importPreview = await adminRequest('POST', '/api/leads/import', { ...importPayload, dryRun: true })
     assert.equal(importPreview.status, 200)
     const previewData = await importPreview.json() as { dryRun: boolean; imported: number }
     assert.equal(previewData.dryRun, true)
