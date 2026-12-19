@@ -167,7 +167,7 @@ app.get('/api/leads', async (req, res) => {
   res.json(leads.filter((lead: any) => canAccessLead((req as any).user, lead, managers)))
 })
 
-app.post('/api/leads/geocode-missing', async (req, res) => {
+app.post('/api/leads/geocode-missing', requireAdmin, async (req, res) => {
   const rawIds = req.body?.leadIds
   if (!Array.isArray(rawIds) || rawIds.length === 0) return res.status(400).json({ error: 'Не выбраны лиды для поиска координат' })
   if (rawIds.length > 50) return res.status(400).json({ error: 'За один запуск можно обработать не более 50 лидов' })
@@ -206,7 +206,7 @@ app.post('/api/leads/geocode-missing', async (req, res) => {
   }
 })
 
-app.post('/api/leads/import', async (req, res) => {
+app.post('/api/leads/import', requireAdmin, async (req, res) => {
   const rows = req.body?.leads
   if (!Array.isArray(rows) || rows.length === 0) return res.status(400).json({ error: 'В CSV нет строк для импорта' })
   if (rows.length > 1000) return res.status(400).json({ error: 'За один раз можно импортировать не более 1000 строк' })
@@ -613,7 +613,8 @@ app.post('/api/leads/rescore', requireAdmin, async (req, res) => {
 })
 
 app.get('/api/leads/export', async (req, res) => {
-  const leads = await db.leads.list()
+  const managers = await db.managers.list()
+  const leads = (await db.leads.list()).filter((lead: any) => canAccessLead((req as any).user, lead, managers))
   const esc = (v: any) => {
     const s = v === null || v === undefined ? '' : String(v)
     return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
@@ -648,7 +649,7 @@ app.get('/api/sectors', async (req, res) => {
   res.json(await db.sectors.list())
 })
 
-app.post('/api/sectors', async (req, res) => {
+app.post('/api/sectors', requireAdmin, async (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (name.length < 2 || name.length > 120) return res.status(400).json({ error: 'Название сектора должно быть от 2 до 120 символов' })
   const rawRing = req.body?.polygon?.geometry?.coordinates?.[0]
@@ -695,7 +696,7 @@ app.post('/api/sectors', async (req, res) => {
   res.json({ ...newSector, leadsCount: assigned })
 })
 
-app.put('/api/sectors/:id', async (req, res) => {
+app.put('/api/sectors/:id', requireAdmin, async (req, res) => {
   const current = await db.sectors.get(req.params.id)
   if (!current) return res.status(404).json({ error: 'Сектор не найден' })
   const name = String(req.body?.name ?? current.name).trim()
@@ -755,7 +756,7 @@ app.put('/api/sectors/:id', async (req, res) => {
   res.json({ ...updated, leadsCount: assigned })
 })
 
-app.delete('/api/sectors/:id', async (req, res) => {
+app.delete('/api/sectors/:id', requireAdmin, async (req, res) => {
   const sector = await db.sectors.get(req.params.id)
   if (!sector) return res.status(404).json({ error: 'Сектор не найден' })
   const leads = await db.leads.list()
