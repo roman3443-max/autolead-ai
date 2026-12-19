@@ -382,7 +382,7 @@ export default function LeadsPage(p: Props) {
                           onChange={e => p.onStatusChange(lead.id, e.target.value)}
                           className={`rounded-lg border border-line bg-ink-800 px-2.5 py-1.5 text-[12px] font-semibold outline-none cursor-pointer transition-colors hover:border-slate-600 ${sm.color}`}
                         >
-                          {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
+                          {Object.entries(STATUS_META).filter(([id]) => id !== 'converted' || lead.status === 'converted').map(([id, m]) => <option key={id} value={id}>{m.label}</option>)}
                         </select>
                       </td>
                       <td className="td !pr-4">
