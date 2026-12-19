@@ -215,7 +215,7 @@ interface LeadData {
 }
 
 // --- Геокодинг (Nominatim) с кэшем ---
-interface GeocodeCache { [key: string]: { lat: number; lng: number; source: 'nominatim' } }
+interface GeocodeCache { [key: string]: { lat: number; lng: number; source: 'nominatim'; cityConfirmed?: boolean } }
 let geocodeCache: GeocodeCache = readJSONFile('geocache.json', {})
 let geocodeDirty = false
 let nominatimQueue: Promise<void> = Promise.resolve()
@@ -232,24 +232,44 @@ async function acquireNominatimSlot(): Promise<() => void> {
   return release
 }
 
-async function nominatimGeocode(query: string): Promise<{ lat: number; lng: number } | null | undefined> {
+type GeoPoint = { lat: number; lng: number }
+type GeoResult = { point: GeoPoint; cityConfirmed: boolean } | null | undefined
+
+function normalizePlace(value: string): string {
+  return value.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/[^\\p{L}\\d]+/gu, ' ').trim()
+}
+
+export function isGeocodeMatch(candidate: any, city: string): boolean {
+  const expected = normalizePlace(city)
+  if (!expected || !candidate || typeof candidate !== 'object') return false
+  const address = candidate.address
+  if (!address || typeof address !== 'object') return false
+  const fields = [address.city, address.town, address.village, address.municipality, address.city_district]
+    .filter((v): v is string => typeof v === 'string')
+  return fields.some(value => normalizePlace(value) === expected)
+}
+
+async function nominatimGeocode(query: string, city: string): Promise<GeoResult> {
   const release = await acquireNominatimSlot()
   const ctrl = new AbortController()
   const timeout = setTimeout(() => ctrl.abort(), 12000)
   try {
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ru&q=${encodeURIComponent(query)}`,
+      `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=ru&q=${encodeURIComponent(query)}`,
       { headers: { 'User-Agent': 'autolead-ai/1.0 (lead generation tool)' }, signal: ctrl.signal }
     )
     if (!res.ok) return undefined
-    const data: any = await res.json()
-    if (Array.isArray(data) && data.length === 0) return null
-    if (Array.isArray(data) && data.length > 0) {
-      const lat = Number(data[0].lat)
-      const lng = Number(data[0].lon)
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng }
+    const data: unknown = await res.json()
+    if (!Array.isArray(data)) return undefined
+    for (const item of data) {
+      if (!isGeocodeMatch(item, city)) continue
+      const lat = Number(item.lat)
+      const lng = Number(item.lon)
+      if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        return { point: { lat, lng }, cityConfirmed: true }
+      }
     }
-    return undefined
+    return null
   } catch {
     return undefined
   } finally {
@@ -259,25 +279,25 @@ async function nominatimGeocode(query: string): Promise<{ lat: number; lng: numb
 }
 
 export async function getCoordinates(companyName: string, city: string, useGeocode = true, address = ''): Promise<GeocodeCache[string] | undefined> {
+  if (!useGeocode) return undefined
   const cacheKey = address ? `${companyName}|${city}|${address}` : `${companyName}|${city}`
   const cached = geocodeCache[cacheKey]
-  // Старые значения кэша могли быть случайными точками; используем только помеченные результаты геокодера.
-  if (cached?.source === 'nominatim') return cached
-  if (!useGeocode) return undefined
+  // Старый кэш без подтверждённого города не считаем достоверным.
+  if (cached?.source === 'nominatim' && cached.cityConfirmed === true) return cached
 
   const query = [address || companyName, city].filter(Boolean).join(', ')
-  let result = await nominatimGeocode(query)
+  let result = await nominatimGeocode(query, city)
   if (result === null && address) {
     const normalizedAddress = address.trim()
-      .replace(/(^|\s)ул\.\s*/iu, '$1улица ')
-      .replace(/,?\s+д\.\s*(?=\d)/iu, ' ')
-      .replace(/,\s*(?=\d)/u, ' ')
+      .replace(/(^|\\s)ул\\.\\s*/iu, '$1улица ')
+      .replace(/,?\\s+д\\.\\s*(?=\\d)/iu, ' ')
+      .replace(/,\\s*(?=\\d)/u, ' ')
     const fallbackQuery = [normalizedAddress, city].filter(Boolean).join(', ')
-    if (fallbackQuery !== query) result = await nominatimGeocode(fallbackQuery)
+    if (fallbackQuery !== query) result = await nominatimGeocode(fallbackQuery, city)
   }
   if (!result) return undefined
 
-  const coordinates = { ...result, source: 'nominatim' as const }
+  const coordinates = { ...result.point, source: 'nominatim' as const, cityConfirmed: true as const }
   geocodeCache[cacheKey] = coordinates
   geocodeDirty = true
   return coordinates
