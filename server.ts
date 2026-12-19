@@ -1343,7 +1343,9 @@ async function main() {
   process.on('SIGTERM', shutdown)
 }
 
-main().catch(err => {
+export { app }
+
+if (process.env.AUTOLEAD_TEST_MODE !== '1') main().catch(err => {
   console.error('❌ Фатальная ошибка при старте:', err)
   process.exit(1)
 })
