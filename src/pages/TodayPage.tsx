@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Lead, STATUS_META } from '../lib/types'
 
 interface Props {
@@ -25,11 +25,13 @@ export function getWorkQueue(leads: Lead[], now = Date.now()): Lead[] {
 }
 
 export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGoLeads }: Props) {
+  const [filter, setFilter] = useState<'all' | 'overdue' | 'new' | 'no_contact'>('all')
   const now = Date.now()
   const queue = useMemo(() => getWorkQueue(leads, now), [leads])
   const overdue = leads.filter(l => l.next_contact_at && new Date(l.next_contact_at).getTime() < now && !['converted', 'blacklisted', 'not_target'].includes(l.status)).length
   const newCount = leads.filter(l => l.status === 'new').length
   const withoutContact = queue.filter(l => !l.phone && !(l.lpr_emails || []).length).length
+  const visible = queue.filter(lead => filter === 'all' ? true : filter === 'overdue' ? Boolean(lead.next_contact_at && new Date(lead.next_contact_at).getTime() < now) : filter === 'new' ? lead.status === 'new' : !lead.phone && !(lead.lpr_emails || []).length)
   return <div className="space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-2xl font-extrabold text-white">Мой рабочий день</h1>
@@ -43,8 +45,9 @@ export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGo
     </div>
     <section className="card p-4 md:p-5 space-y-3">
       <div className="flex justify-between gap-3 items-center"><h2 className="text-lg font-bold text-white">Очередь контактов</h2><button className="btn-ghost" onClick={onGoLeads}>Вся база</button></div>
-      {queue.length === 0 && <p className="text-slate-400 text-sm py-8 text-center">{loading ? 'Загрузка компаний…' : 'Нет активных компаний. Запустите поиск или импортируйте базу.'}</p>}
-      {queue.slice(0, 20).map(lead => {
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Фильтр очереди">{([['all', 'Все'], ['overdue', 'Просрочено'], ['new', 'Новые'], ['no_contact', 'Без контактов']] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)} className={filter === id ? 'btn-primary' : 'btn-ghost'}>{label}</button>)}</div>
+      {visible.length === 0 && <p className="text-slate-400 text-sm py-8 text-center">{loading ? 'Загрузка компаний…' : 'Нет активных компаний. Запустите поиск или импортируйте базу.'}</p>}
+      {visible.slice(0, 20).map(lead => {
         const timestamp = lead.next_contact_at ? new Date(lead.next_contact_at).getTime() : NaN
         const isOverdue = Number.isFinite(timestamp) && timestamp < now
         const reason = isOverdue ? 'Просрочен следующий контакт' : lead.status === 'new' ? 'Новый лид' : lead.next_contact_at ? 'Запланирован контакт' : 'Требуется следующее действие'
@@ -62,6 +65,7 @@ export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGo
           </div>
         </button>
       })}
+      {visible.length > 20 && <p className="text-xs text-slate-400">Показаны первые 20 из {visible.length}. Для полного списка откройте «Вся база».</p>}
     </section>
   </div>
 }
