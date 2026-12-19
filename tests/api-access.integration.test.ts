@@ -47,6 +47,12 @@ test('real Express HTTP API denies unauthenticated access and restricts administ
     assert.equal((await request('/api/supplier-config', managerToken, 'PUT')).status, 403)
     assert.equal((await request('/api/registry/import', managerToken, 'POST')).status, 403)
     assert.equal((await request('/api/auth/me', adminToken)).status, 200)
+    await db.users.setRole('admin@example.test', 'manager')
+    assert.equal((await request('/api/users', adminToken)).status, 403, 'demoted admin JWT must lose admin rights immediately')
+    assert.equal((await request('/api/auth/me', adminToken)).status, 200)
+    await db.users.remove('manager@example.test')
+    assert.equal((await request('/api/auth/me', managerToken)).status, 401, 'deleted manager JWT must be revoked immediately')
+    assert.equal((await request('/api/leads', managerToken)).status, 401)
   } finally {
     if (server) await new Promise<void>((resolve, reject) => server!.close(err => err ? reject(err) : resolve()))
     if (closeDb) await closeDb()
