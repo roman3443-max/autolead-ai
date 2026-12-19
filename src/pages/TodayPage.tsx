@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Lead, STATUS_META } from '../lib/types'
 import { getWorkQueue } from '../lib/workQueue'
+import { assessLeadQuality } from '../lib/leadQuality'
 
 interface Props {
   leads: Lead[]
@@ -22,7 +23,7 @@ export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGo
   return <div className="space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-2xl font-extrabold text-white">Мой рабочий день</h1>
-        <p className="text-sm text-slate-400 mt-1">Кому связаться сегодня и почему. Сначала просроченные контакты, затем новые перспективные компании.</p></div>
+        <p className="text-sm text-slate-400 mt-1">Кому связаться сегодня и почему. Сначала просроченные контакты, затем новые компании. Скоринг не означает готовность к звонку.</p></div>
       <button className="btn-success" onClick={onGoSearch}>Найти компании</button>
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -39,10 +40,12 @@ export default function TodayPage({ leads, loading, onOpenLead, onGoSearch, onGo
         const isOverdue = Number.isFinite(timestamp) && timestamp < now
         const reason = isOverdue ? 'Просрочен следующий контакт' : lead.status === 'new' ? 'Новый лид' : lead.next_contact_at ? 'Запланирован контакт' : 'Требуется следующее действие'
         const contact = lead.phone || lead.lpr_emails?.[0]
+        const quality = assessLeadQuality(lead)
         return <button key={lead.id} onClick={() => onOpenLead(lead)} className="w-full text-left rounded-xl border border-line p-3 md:p-4 hover:border-indigo-400/60 hover:bg-white/5 transition-colors focus-visible:ring-2 focus-visible:ring-indigo-400">
           <div className="flex flex-wrap justify-between gap-3">
             <div className="min-w-0"><div className="font-semibold text-white">{lead.company_name}</div>
               <div className="text-xs text-slate-400 mt-1">{lead.city || 'Город не указан'} · {lead.industry || 'Вид деятельности не указан'}</div>
+              <div className={quality.readiness === 'ready' ? 'text-emerald-300 text-xs mt-1' : 'text-amber-300 text-xs mt-1'}>{quality.label}{quality.issues.length ? ' · ' + quality.issues.slice(0, 2).join('; ') : ''}</div>
               <div className={isOverdue ? 'text-rose-300 text-xs mt-2' : 'text-sky-300 text-xs mt-2'}>{reason}{lead.next_contact_at ? ' · ' + new Date(lead.next_contact_at).toLocaleString('ru-RU') : ''}</div>
             </div>
             <div className="text-right shrink-0"><div className="text-sm text-white">Скоринг: {lead.lead_score ?? '—'}</div>
