@@ -11,7 +11,7 @@ export function extractSiteContacts(pages: { url: string; content: string }[]): 
   for (const page of pages) {
     const content = page.content || ''
     const decoded = content.replace(/&nbsp;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
-    for (const m of decoded.matchAll(/(?:\+7|8|\(?\d{3,5}\)?)\s*[\d\s()\-]{7,18}\d/g)) {
+    for (const m of decoded.matchAll(/(?:\+7|8)\s*\(?\d{3}\)?[\s-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}|\(\d{3}\)[\s-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}/g)) {
       const raw = m[0].trim()
       const digits = raw.replace(/\D/g, '')
       if (digits.length !== 10 && digits.length !== 11) continue
