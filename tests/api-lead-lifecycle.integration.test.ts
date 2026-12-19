@@ -103,6 +103,10 @@ test('lead status, opt-out and mass-assignment safeguards over HTTP with isolate
     assert.ok(!outsiderCsv.includes('СТО Маршрут'))
     const ownerCsv = await (await request('GET', '/api/leads/export')).text()
     assert.ok(ownerCsv.includes('СТО Маршрут'))
+    const outsiderAnalytics = await (await outsider('GET', '/api/analytics')).json() as { managers: Array<{ id: string }>; total: number }
+    assert.ok(!outsiderAnalytics.managers.some(manager => manager.id === 'mgr_1'))
+    const ownerAnalytics = await (await request('GET', '/api/analytics')).json() as { total: number }
+    assert.equal(ownerAnalytics.total, outsiderAnalytics.total + 1)
     const nextContact = '2026-12-22T09:30:00.000Z'
     const firstCall = await request('POST', journey + '/follow-up', {
       outcome: 'no_answer', note: 'Не ответили, повторить звонок',
