@@ -11,6 +11,10 @@ test('real Express HTTP API denies unauthenticated access and restricts administ
   process.env.JWT_SECRET = secret
   let server: import('node:http').Server | undefined
   try {
+    const { initDb, db, closeDb } = await import('../src/db/index')
+    await initDb()
+    await db.users.create({ email: 'manager@example.test', name: 'Manager', role: 'manager', password_hash: 'test' })
+    await db.users.create({ email: 'admin@example.test', name: 'Admin', role: 'admin', password_hash: 'test' })
     const { app } = await import('../server')
     server = app.listen(0)
     await new Promise<void>((resolve, reject) => {
