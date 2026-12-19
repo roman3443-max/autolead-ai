@@ -38,6 +38,11 @@ export function overpassElementsToRegistryRecords(elements: OverpassElement[], c
     const tags = element.tags || {}
     const companyName = tags.name || tags.operator || tags.brand
     if (!companyName) continue
+    // An administrative Overpass area may include settlements with a different
+    // explicit postal city. Never silently attribute those records to the query city.
+    const declaredCity = String(tags['addr:city'] || '').trim()
+    const normalizedCity = (value: string) => value.toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()
+    if (declaredCity && normalizedCity(declaredCity) !== normalizedCity(city)) continue
     const latitude = element.lat ?? element.center?.lat
     const longitude = element.lon ?? element.center?.lon
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue
