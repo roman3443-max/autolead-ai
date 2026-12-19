@@ -21,3 +21,7 @@ test('normalizes spelling and punctuation without fuzzy city matching', () => {
   assert.equal(isGeocodeMatch({ address: { city: 'Орёл' } }, 'Орел'), true)
   assert.equal(isGeocodeMatch({ address: { city: 'Нижний-Новгород' } }, 'Нижний Новгород'), true)
 })
+
+test('rejects city district if explicit city contradicts requested city', () => {
+  assert.equal(isGeocodeMatch({ address: { city: 'Волгоград', city_district: 'Екатеринбург' } }, 'Екатеринбург'), false)
+})
