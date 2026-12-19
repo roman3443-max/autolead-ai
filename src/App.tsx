@@ -411,6 +411,7 @@ export default function App() {
 
   const handleSaveFollowUp = async () => {
     if (!selectedLead) return
+    if (followUpDraft.outcome === 'do_not_contact' && !followUpDraft.note.trim()) { toast('Укажите основание запрета контактов', 'error'); return }
     const dateChanged = followUpDraft.date !== toLocalDateTimeInput(selectedLead.next_contact_at)
     if (!followUpDraft.outcome && !followUpDraft.note.trim() && !dateChanged) {
       toast('Добавьте результат, заметку или измените дату контакта', 'info')
@@ -905,7 +906,7 @@ export default function App() {
                   onChange={e => handleStatusChange(selectedLead.id, e.target.value)}
                   className={`input !w-auto !py-1.5 !px-2.5 text-[12px] font-semibold !bg-ink-800 ${sm.color}`}
                 >
-                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={(id === 'contacted' && selectedLead.status !== 'contacted') || (id === 'converted' && selectedLead.status !== 'converted')}>{m.label}</option>)}
+                  {Object.entries(STATUS_META).map(([id, m]) => <option key={id} value={id} disabled={(id === 'contacted' && selectedLead.status !== 'contacted') || (id === 'converted' && selectedLead.status !== 'converted') || (selectedLead.status === 'blacklisted' && id !== 'blacklisted')}>{m.label}</option>)}
                 </select>
               </div>
               <div>
@@ -1071,6 +1072,7 @@ export default function App() {
                   <option value="proposal_sent">КП фактически отправлено</option>
                   <option value="not_interested">Не заинтересованы</option>
                   <option value="wrong_contact">Неверный контакт</option>
+                  <option value="do_not_contact">Запрет дальнейших контактов (чёрный список)</option>
                 </select>
               </div>
               <div>
@@ -1084,7 +1086,7 @@ export default function App() {
                 />
               </div>
               <div className="flex justify-end">
-                <button onClick={() => void handleSaveFollowUp()} disabled={followUpBusy || (!followUpDraft.outcome && !followUpDraft.note.trim() && followUpDraft.date === toLocalDateTimeInput(selectedLead.next_contact_at))} className="btn-primary">
+                <button onClick={() => void handleSaveFollowUp()} disabled={followUpBusy || selectedLead.status === 'blacklisted' || (!followUpDraft.outcome && !followUpDraft.note.trim() && followUpDraft.date === toLocalDateTimeInput(selectedLead.next_contact_at))} className="btn-primary">
                   {followUpBusy ? 'Сохраняю…' : 'Сохранить контакт'}
                 </button>
               </div>
@@ -1095,7 +1097,7 @@ export default function App() {
                   {(selectedLead.activities || []).map(activity => (
                     <div key={activity.id} className="card !bg-ink-900/70 px-3.5 py-2.5">
                       <div className="text-[11px] text-slate-500">{new Date(activity.created_at).toLocaleString('ru-RU')}</div>
-                      {activity.outcome && <div className="text-[11px] text-indigo-300 mt-1">{({ reached: 'Связались', no_answer: 'Не ответили', requested_quote: 'Запросили КП', proposal_sent: 'КП отправлено', not_interested: 'Нет интереса', wrong_contact: 'Неверный контакт' } as Record<string, string>)[activity.outcome] || activity.outcome}</div>}
+                      {activity.outcome && <div className="text-[11px] text-indigo-300 mt-1">{({ reached: 'Связались', no_answer: 'Не ответили', requested_quote: 'Запросили КП', proposal_sent: 'КП отправлено', not_interested: 'Нет интереса', wrong_contact: 'Неверный контакт', do_not_contact: 'Запрет дальнейших контактов' } as Record<string, string>)[activity.outcome] || activity.outcome}</div>}
                       <div className="text-[13px] text-slate-300 mt-1 whitespace-pre-wrap">{activity.note}</div>
                       {activity.next_contact_at && <div className="text-[11px] text-indigo-300 mt-1">Контакт: {new Date(activity.next_contact_at).toLocaleString('ru-RU')}</div>}
                     </div>
